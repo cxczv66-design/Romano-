@@ -164,7 +164,6 @@ export function generateGitHubRepoFiles(
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
@@ -172,17 +171,34 @@ permissions:
 
 jobs:
   build-ps3-pkg:
-    runs-on: ubuntu-latest
-    container:
-      image: bucanero/ps3toolchain:latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Install PS3 Toolchain Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python2.7 libelf1 curl make ca-certificates
+          curl -sSL --retry 3 http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb -o /tmp/libssl1.1.deb
+          sudo dpkg -i /tmp/libssl1.1.deb
+          rm -f /tmp/libssl1.1.deb
+
+      - name: Download Prebuilt PS3DEV & PSL1GHT Toolchain
+        run: |
+          mkdir -p "\${HOME}/ps3dev"
+          curl -sSL --retry 3 https://github.com/bucanero/ps3toolchain/releases/download/ubuntu-latest-fad3b5fb/ps3dev-ubuntu-latest-2020-08-31.tar.gz | tar -xz -C "\${HOME}/ps3dev" --strip-components=1
+          curl -sSL --retry 2 https://raw.githubusercontent.com/ps3dev/PSL1GHT/master/ppu/include/sysutil/sysutil.h -o "\${HOME}/ps3dev/ppu/include/sysutil/sysutil.h" || true
+          echo "PS3DEV=\${HOME}/ps3dev" >> "\$GITHUB_ENV"
+          echo "PSL1GHT=\${HOME}/ps3dev" >> "\$GITHUB_ENV"
+          echo "PORTLIBS=\${HOME}/ps3dev/portlibs/ppu" >> "\$GITHUB_ENV"
+          echo "\${HOME}/ps3dev/bin" >> "\$GITHUB_PATH"
+          echo "\${HOME}/ps3dev/ppu/bin" >> "\$GITHUB_PATH"
+          echo "\${HOME}/ps3dev/spu/bin" >> "\$GITHUB_PATH"
+
       - name: Compile EBOOT.BIN & Auto-Package (.pkg)
         run: |
-          export PORTLIBS="\${PORTLIBS:-\${PS3DEV}/portlibs/ppu}"
           make clean
           make pkg
           sha1sum *.pkg > PKG_SHA1.txt
@@ -192,11 +208,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${safeRepo}-ps3-pkg
+          if-no-files-found: error
           path: |
             *.pkg
             PKG_SHA1.txt
 
       - name: Auto-Publish Latest PKG Release
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-build
@@ -232,9 +250,9 @@ CONTENTID   := UP0001-${safeTitleId}_00-0000000000000001
 
 include $(PSL1GHT)/ppu_rules
 
-CFLAGS      := -g -O2 -Wall -std=gnu99 -mcpu=cell $(MACHDEP) -I$(INCLUDES) $(INCLUDE) -I$(PORTLIBS)/include
-LDFLAGS     := $(MACHDEP) -Wl,-Map,$(TARGET).map -L$(PORTLIBS)/lib $(LIBPATHS)
-LIBS        := -lcurl -lpolarssl -lz -lrsx -lgcm_sys -laudio -lnet -lnetctl -lio -lsysutil -lsysmodule -lrt -llv2 -lm
+CFLAGS      := -g -O2 -Wall -std=gnu99 -mcpu=cell $(MACHDEP) -I$(INCLUDES) $(LIBPSL1GHT_INC) $(INCLUDE) -I$(PORTLIBS)/include
+LDFLAGS     := $(MACHDEP) -Wl,-Map,$(TARGET).map -L$(PORTLIBS)/lib $(LIBPSL1GHT_LIB) $(LIBPATHS)
+LIBS        := -lcurl -lpolarssl -lz -lrsx -lgcm_sys -laudio -lnet -lnetctl -lio -lsysutil -lsysmodule -lrt -lsysfs -llv2 -lm
 
 CFILES      := $(wildcard $(SOURCES)/*.c)
 OBJS        := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
@@ -264,7 +282,8 @@ pkg: $(TARGET).self
 \t@if [ -f "$(ICON0)" ]; then cp $(ICON0) pkgfiles/ICON0.PNG; fi
 \t@if [ -f "$(PIC1)" ]; then cp $(PIC1) pkgfiles/PIC1.PNG; fi
 \t@if [ -d "pkg/USRDIR" ]; then cp -r pkg/USRDIR/* pkgfiles/USRDIR/ 2>/dev/null || true; fi
-\t@$(PKG) --contentid $(CONTENTID) pkgfiles $(TARGET)_v$(VERSION).pkg
+\t@$(PKG) --contentid $(CONTENTID) pkgfiles/ $(TARGET)_v$(VERSION).pkg
+\t@if command -v $(PACKAGE_FINALIZE) >/dev/null 2>&1; then $(PACKAGE_FINALIZE) $(TARGET)_v$(VERSION).pkg; fi
 \t@echo "PKG built: $(TARGET)_v$(VERSION).pkg"
 
 clean:
@@ -634,7 +653,7 @@ void launch_self_with_arg(const char *eboot_path, const char *arg_path);
 
 #include <stdio.h>
 #include <string.h>
-#include <lv2/process.h>
+#include <sys/process.h>
 
 /* Patch PS3_SYSTEM_VER string in an existing PARAM.SFO for universal CFW/HEN boot */
 int patch_param_sfo_sysver(const char *sfo_path, const char *target_ver) {

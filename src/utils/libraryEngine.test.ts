@@ -110,10 +110,13 @@ test('generateGitHubRepoFiles injects custom Title ID, RSX UI, net_client, and w
   assert.ok(sfoPatchC);
   assert.ok(makefile);
   assert.ok(autoBuildSh);
-  assert.equal(workflow.content.includes('bucanero/ps3toolchain:latest'), true);
+  assert.equal(workflow.content.includes('bucanero/ps3toolchain'), true);
+  assert.equal(workflow.content.includes('ubuntu-22.04'), true);
   assert.equal(workflow.content.includes('tag_name: latest-build'), true);
   assert.equal(makefile.content.includes('pkg/USRDIR'), true);
+  assert.equal(makefile.content.includes('$(LIBPSL1GHT_INC)'), true);
   assert.equal(makefile.content.includes('-lcurl -lpolarssl -lz'), true);
+  assert.equal(makefile.content.includes('-lsysfs'), true);
   assert.equal(makefile.content.includes('-std=gnu99'), true);
   assert.equal(autoBuildSh.content.includes('make pkg'), true);
   assert.equal(mainC.content.includes('MYHUB0099'), true);

@@ -487,6 +487,15 @@ export function GitHubPkgView({
         </div>
       )}
 
+      {/* GitHub Actions Root Workflow Checklist */}
+      <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-100 leading-relaxed">
+        <strong className="text-amber-300">إذا لم يبدأ البناء تلقائياً على GitHub:</strong>{' '}
+        تأكد أن مجلد <span dir="ltr" className="font-mono-tabular text-white">.github/workflows/build-pkg.yml</span>{' '}
+        موجود في <strong>جذر المستودع</strong> (وليس داخل مجلد فرعي عند فك الضغط، لأن أنظمة الملفات تخفي المجلدات التي تبدأ بنقطة{' '}
+        <span dir="ltr" className="font-mono-tabular">.</span> عند السحب والإفلات)، أو ادفع كود المشروع عبر Git مباشرة، وتأكد من تفعيل تبويب{' '}
+        <strong>Actions</strong>. كما أن دفع مشروع التطبيق نفسه إلى GitHub يشغّل البناء الآن تلقائياً أيضاً.
+      </div>
+
       {/* Automated PKG Build Pipeline Section */}
       <section
         data-testid="auto-pkg-builder-panel"

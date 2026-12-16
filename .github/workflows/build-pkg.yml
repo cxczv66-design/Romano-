@@ -1,0 +1,81 @@
+name: Auto-Build NEXUS PS3 PKG
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ps3-pkg:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: ${{ hashFiles('Makefile') == '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Prepare PS3 C/PSL1GHT Build Directory
+        run: |
+          if [ -f "Makefile" ] && [ -d "source" ]; then
+            echo "Detected standalone PS3 repository at root."
+            mkdir -p ps3_build
+            cp -r Makefile source include pkg ps3_build/
+          else
+            echo "Detected NEXUS Studio repository — generating PS3 C source & live catalog..."
+            npx --yes tsx@4.21.0 scripts/export-ps3-build.ts ps3_build
+          fi
+
+      - name: Install PS3 Toolchain Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python2.7 libelf1 curl make ca-certificates
+          curl -sSL --retry 3 http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2_amd64.deb -o /tmp/libssl1.1.deb
+          sudo dpkg -i /tmp/libssl1.1.deb
+          rm -f /tmp/libssl1.1.deb
+
+      - name: Download Prebuilt PS3DEV & PSL1GHT Toolchain
+        run: |
+          mkdir -p "${HOME}/ps3dev"
+          curl -sSL --retry 3 https://github.com/bucanero/ps3toolchain/releases/download/ubuntu-latest-fad3b5fb/ps3dev-ubuntu-latest-2020-08-31.tar.gz | tar -xz -C "${HOME}/ps3dev" --strip-components=1
+          curl -sSL --retry 2 https://raw.githubusercontent.com/ps3dev/PSL1GHT/master/ppu/include/sysutil/sysutil.h -o "${HOME}/ps3dev/ppu/include/sysutil/sysutil.h" || true
+          echo "PS3DEV=${HOME}/ps3dev" >> "$GITHUB_ENV"
+          echo "PSL1GHT=${HOME}/ps3dev" >> "$GITHUB_ENV"
+          echo "PORTLIBS=${HOME}/ps3dev/portlibs/ppu" >> "$GITHUB_ENV"
+          echo "${HOME}/ps3dev/bin" >> "$GITHUB_PATH"
+          echo "${HOME}/ps3dev/ppu/bin" >> "$GITHUB_PATH"
+          echo "${HOME}/ps3dev/spu/bin" >> "$GITHUB_PATH"
+
+      - name: Compile EBOOT.BIN & Auto-Package (.pkg)
+        run: |
+          cd ps3_build
+          make clean
+          make pkg
+          sha1sum *.pkg > PKG_SHA1.txt
+          ls -lh *.pkg
+
+      - name: Upload PS3 PKG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-ps3-pkg
+          if-no-files-found: error
+          path: |
+            ps3_build/*.pkg
+            ps3_build/PKG_SHA1.txt
+
+      - name: Auto-Publish Latest PKG Release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          name: "NEXUS PS3 Auto-Built PKG"
+          make_latest: true
+          files: |
+            ps3_build/*.pkg
+            ps3_build/PKG_SHA1.txt
