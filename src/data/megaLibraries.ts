@@ -1,5 +1,5 @@
-import type { CatalogItem, ItemCategory, PackageFormat, RegionCode, ThemePresetId } from '../types/ps3';
-import type { NexusMockGame } from './nexusMockData';
+import type { ItemCategory, ThemePresetId } from '../types/ps3';
+import type { NexusAppIconKey, NexusArtKey } from './nexusMockData';
 
 export interface MegaGitHubSource {
   id: string;
@@ -140,22 +140,7 @@ export interface MegaAppToolEntry {
   versions: string[];
   repoSlug: string;
   description: string;
-  iconKey:
-    | 'retroarch'
-    | 'dolphin'
-    | 'pcsx2'
-    | 'ppsspp'
-    | 'epsxe'
-    | 'vita3k'
-    | 'vlc'
-    | 'filemanager'
-    | 'browser'
-    | 'capture'
-    | 'hen'
-    | 'showtime'
-    | 'spotify'
-    | 'youtube'
-    | 'netflix';
+  iconKey: NexusAppIconKey;
 }
 
 export const MEGA_APPS_AND_TOOLS_LIBRARY: MegaAppToolEntry[] = [
@@ -195,7 +180,7 @@ export interface MegaModEntry {
   versions: string[];
   modType: 'SPRX' | 'EBOOT' | 'CONFIG' | 'SAVE' | 'TEXTURE';
   description: string;
-  artKey: NexusMockGame['artKey'];
+  artKey: NexusArtKey;
 }
 
 export const MEGA_MODS_LIBRARY: MegaModEntry[] = [
@@ -227,7 +212,7 @@ export interface MegaThemeEntry {
   resolution: '4K Ultra HD' | '1080p HD' | 'Animated P3T' | 'Dynamic PKG';
   author: string;
   tags: ('4K' | 'Animated' | 'Custom' | 'Online' | 'New' | 'Top Rated')[];
-  artKey: NexusMockGame['artKey'];
+  artKey: NexusArtKey;
   presetId: ThemePresetId;
 }
 
@@ -252,156 +237,3 @@ export const MEGA_THEMES_LIBRARY: MegaThemeEntry[] = [
   { id: 'thm-cars-gt', title: 'Gran Turismo Apex Garage', rating: 4.8, sizeMb: 195, category: 'Racing / Photoreal', resolution: 'Dynamic PKG', author: 'Polyphony PSN', tags: ['4K', 'Animated', 'Top Rated'], artKey: 'cars', presetId: 'crimson-xmb' },
 ];
 
-export const GAME_SYSTEM_SERIES: Record<
-  string,
-  {
-    prefix: string;
-    label: string;
-    category: ItemCategory;
-    formats: PackageFormat[];
-    titles: string[];
-    genres: string[];
-  }
-> = {
-  ps3: {
-    prefix: 'BLES',
-    label: 'PS3',
-    category: 'homebrew-games',
-    formats: ['ISO', 'PKG', 'JB'],
-    titles: ['Grand Theft Auto V', 'The Last of Us', 'God of War III', 'Red Dead Redemption', "Uncharted 3: Drake's Deception", 'Demon Souls', 'Metal Gear Solid 4', 'Gran Turismo 6', 'Infamous 2', 'Killzone 3', 'LittleBigPlanet 2', 'Heavy Rain', 'Metal Gear Rising', 'Shadow of the Colossus HD', 'Ratchet & Clank Future', 'Dark Souls II'],
-    genres: ['Action', 'Adventure', 'RPG', 'Shooter', 'Racing'],
-  },
-  ps2: {
-    prefix: 'SLUS',
-    label: 'PS2',
-    category: 'classics',
-    formats: ['ISO', 'PS2BIN', 'PKG'],
-    titles: ['GTA San Andreas', 'God of War II', 'Shadow of the Colossus', 'Resident Evil 4', 'Need for Speed Underground 2', 'Silent Hill 2', 'Devil May Cry 3', 'Metal Gear Solid 3', 'Final Fantasy X', 'Kingdom Hearts II', 'Tekken 5', 'Gran Turismo 4'],
-    genres: ['Action', 'Adventure', 'Racing', 'Fighting', 'RPG'],
-  },
-  ps1: {
-    prefix: 'SCUS',
-    label: 'PS1',
-    category: 'classics',
-    formats: ['ISO', 'ROM', 'PKG'],
-    titles: ['Metal Gear Solid', 'Crash Bandicoot 3 Warped', 'Spyro Year of the Dragon', 'Resident Evil 2', 'Silent Hill', 'Tekken 3', 'Castlevania Symphony of the Night', 'Final Fantasy VII', 'Gran Turismo 2', 'Driver 2'],
-    genres: ['Action', 'Adventure', 'Racing', 'Fighting', 'RPG'],
-  },
-  psp: {
-    prefix: 'ULUS',
-    label: 'PSP',
-    category: 'classics',
-    formats: ['ISO', 'PKG'],
-    titles: ['God of War: Ghost of Sparta', 'Crisis Core: Final Fantasy VII', 'GTA Vice City Stories', 'Monster Hunter Freedom Unite', 'Tekken 6 PSP', 'Daxter', 'Persona 3 Portable', 'Midnight Club L.A. Remix'],
-    genres: ['Action', 'Adventure', 'RPG', 'Fighting', 'Racing'],
-  },
-  retro: {
-    prefix: 'RETR',
-    label: 'Retro',
-    category: 'retro',
-    formats: ['ROM', 'PKG'],
-    titles: ['Chrono Horizon', 'Pixel Castle Dracula', 'Mega Force Turrican', 'Super Starfox Wing', 'OutRun Turbo Sunset', 'Streets of Iron', 'Golden Axe Legends', 'Metal Slug Tactics'],
-    genres: ['Action', 'Adventure', 'Racing', 'Fighting'],
-  },
-  mod: {
-    prefix: 'MODS',
-    label: 'MOD',
-    category: 'homebrew-games',
-    formats: ['PKG', 'ISO'],
-    titles: ['GTA V Ultra Mod Edition', 'PES 2025 Champions Mod', 'God of War III 60FPS Mod', 'COD BO2 Zombies Modded', 'Spider-Man Symbiote Mod', 'FIFA 23->26 Patch Edition', 'Skyrim PS3 HD Overhaul'],
-    genres: ['Action', 'Sports', 'Shooter', 'RPG'],
-  },
-  homebrew: {
-    prefix: 'HB3D',
-    label: 'Homebrew',
-    category: 'homebrew-games',
-    formats: ['PKG', 'ISO'],
-    titles: ['OpenLara 60FPS', 'DevilutionX HD', 'Cube 2 Sauerbraten', 'OpenMW Morrowind', 'Chocolate Freedoom', 'TyrQuake', 'OpenTyrian', 'NXEngine Cave Story', 'SuperTux', 'EDuke32'],
-    genres: ['Shooter', 'Adventure', 'RPG', 'Action'],
-  },
-  fan: {
-    prefix: 'FANG',
-    label: 'Fan Games',
-    category: 'homebrew-games',
-    formats: ['PKG', 'ROM'],
-    titles: ['Sonic Mania PS3 Port', 'AM2R Metroid Remix', 'Streets of Rage Remake', 'Super Mario 64 Cell Port', 'Zelda Time Reborn', 'Mega Man X Corrupted HB'],
-    genres: ['Action', 'Adventure'],
-  },
-  arcade: {
-    prefix: 'FBNO',
-    label: 'Arcade',
-    category: 'retro',
-    formats: ['ROM', 'PKG'],
-    titles: ['Metal Slug 3 NeoGeo', 'Street Fighter III 3rd Strike', 'Marvel vs Capcom CPS2', 'King of Fighters 98', 'Cadillacs and Dinosaurs', 'Final Fight', 'Capcom vs SNK 2'],
-    genres: ['Fighting', 'Action', 'Shooter'],
-  },
-  nintendo: {
-    prefix: 'NTND',
-    label: 'Nintendo',
-    category: 'retro',
-    formats: ['ROM', 'PKG'],
-    titles: ['Super Mario World', 'Zelda A Link to the Past', 'Super Metroid', 'Donkey Kong Country', 'Mario Kart 64', 'Pokemon Emerald GBA', 'Castlevania Aria of Sorrow', 'Fire Emblem Blazing Blade'],
-    genres: ['Adventure', 'Action', 'Racing', 'RPG'],
-  },
-  sega: {
-    prefix: 'SEGA',
-    label: 'Sega',
-    category: 'retro',
-    formats: ['ROM', 'PKG'],
-    titles: ['Sonic the Hedgehog 3 & Knuckles', 'Streets of Rage 2', 'Shinobi III', 'Phantasy Star IV', 'Gunstar Heroes', 'Comix Zone', 'Sonic CD'],
-    genres: ['Action', 'Adventure', 'Fighting', 'RPG'],
-  },
-};
-
-const REGIONS: RegionCode[] = ['EUR', 'USA', 'JAP', 'ALL'];
-
-/**
- * Generates an expanded multi-system catalog across all 11 NEXUS systems + Apps + Tools + Themes
- * so browsing any system category displays real representative entries cleanly at 60fps.
- */
-export function generateMegaMultiSystemCatalog(perSystemCount = 450): CatalogItem[] {
-  const result: CatalogItem[] = [];
-  const systemEntries = Object.entries(GAME_SYSTEM_SERIES);
-
-  for (const [sysKey, spec] of systemEntries) {
-    for (let i = 0; i < perSystemCount; i++) {
-      const baseTitle = spec.titles[i % spec.titles.length];
-      const edition = Math.floor(i / spec.titles.length) + 1;
-      const genre = spec.genres[i % spec.genres.length];
-      const num = i + 1;
-      const titleId = `${spec.prefix}${String(num).padStart(5, '0')}`;
-      const region = REGIONS[i % REGIONS.length];
-      const sizeMb =
-        spec.label === 'PS3'
-          ? 2400 + ((i * 317) % 24000)
-          : spec.label === 'PS2'
-          ? 850 + ((i * 211) % 3600)
-          : spec.label === 'PSP' || spec.label === 'PS1'
-          ? 280 + ((i * 107) % 1200)
-          : 4 + ((i * 23) % 128);
-
-      result.push({
-        id: `mega-${sysKey}-${num}`,
-        repoId: 'builtin-scale-10k',
-        title: edition === 1 ? baseTitle : `${baseTitle} (${region} v${edition}.0)`,
-        titleAr: edition === 1 ? baseTitle : `${baseTitle} [${region} · Rev ${edition}]`,
-        titleId,
-        category: spec.category,
-        systemLabel: `${spec.label} · ${genre}`,
-        region,
-        formats: spec.formats,
-        firmware: 'CFW & HEN',
-        sizeMb,
-        version: `0${Math.min(9, edition)}.00`,
-        streamable: true,
-        coverAccent: '#00a8ff',
-        summaryAr: `${baseTitle} — ${spec.label} ${genre} (${region}) indexed for ps3netsrv & PKG deployment.`,
-        sourceNote: `/net0/${spec.label}ISO/${baseTitle.replace(/[^A-Za-z0-9_.-]+/g, '_')}_${titleId}.${spec.formats[0].toLowerCase()}`,
-        arcadeGameId: genre === 'Racing' ? 'breaker' : genre === 'Shooter' ? 'shooter' : 'snake',
-        defaultMods: [],
-      });
-    }
-  }
-
-  return result;
-}

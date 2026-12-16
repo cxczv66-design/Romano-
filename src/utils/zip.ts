@@ -118,3 +118,115 @@ export function buildZipArchive(files: ZipInputFile[]): Uint8Array {
 
   return archive;
 }
+
+export interface ParsedZipEntry {
+  path: string;
+  data: Uint8Array;
+  text: string;
+}
+
+function readU16(buf: Uint8Array, offset: number): number {
+  return buf[offset] | (buf[offset + 1] << 8);
+}
+
+function readU32(buf: Uint8Array, offset: number): number {
+  return (
+    (buf[offset] |
+      (buf[offset + 1] << 8) |
+      (buf[offset + 2] << 16) |
+      (buf[offset + 3] << 24)) >>>
+    0
+  );
+}
+
+async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== 'undefined') {
+    const copy = new Uint8Array(compressed.length);
+    copy.set(compressed);
+    const stream = new Blob([copy.buffer])
+      .stream()
+      .pipeThrough(new DecompressionStream('deflate-raw'));
+    const ab = await new Response(stream).arrayBuffer();
+    return new Uint8Array(ab);
+  }
+  return compressed;
+}
+
+/**
+ * Pure TypeScript ZIP reader supporting STORE (0) and DEFLATE (8).
+ */
+export async function parseZipArchive(bytes: Uint8Array): Promise<ParsedZipEntry[]> {
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const entries: ParsedZipEntry[] = [];
+
+  // Locate End of Central Directory (0x06054b50) scanning backwards from EOF
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOffset; i--) {
+    if (readU32(bytes, i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+
+  if (eocdOffset >= 0) {
+    const totalEntries = readU16(bytes, eocdOffset + 10);
+    let cdOffset = readU32(bytes, eocdOffset + 16);
+
+    for (let idx = 0; idx < totalEntries && cdOffset + 46 <= bytes.length; idx++) {
+      if (readU32(bytes, cdOffset) !== 0x02014b50) break;
+      const method = readU16(bytes, cdOffset + 10);
+      const compSize = readU32(bytes, cdOffset + 20);
+      const nameLen = readU16(bytes, cdOffset + 28);
+      const extraLen = readU16(bytes, cdOffset + 30);
+      const commentLen = readU16(bytes, cdOffset + 32);
+      const localHeaderOffset = readU32(bytes, cdOffset + 42);
+      const filePath = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+      cdOffset += 46 + nameLen + extraLen + commentLen;
+
+      if (localHeaderOffset + 30 > bytes.length || readU32(bytes, localHeaderOffset) !== 0x04034b50) {
+        continue;
+      }
+      const lhNameLen = readU16(bytes, localHeaderOffset + 26);
+      const lhExtraLen = readU16(bytes, localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+      const rawSlice = bytes.subarray(dataStart, Math.min(bytes.length, dataStart + compSize));
+
+      if (filePath.endsWith('/')) continue;
+      let data: Uint8Array = rawSlice;
+      if (method === 8) {
+        try {
+          data = await inflateRawBytes(rawSlice);
+        } catch {
+          data = rawSlice;
+        }
+      }
+      entries.push({
+        path: filePath,
+        data: new Uint8Array(data),
+        text: decoder.decode(data),
+      });
+    }
+    return entries;
+  }
+
+  // Fallback linear local-header scan
+  let cursor = 0;
+  while (cursor + 30 <= bytes.length && readU32(bytes, cursor) === 0x04034b50) {
+    const method = readU16(bytes, cursor + 8);
+    const compSize = readU32(bytes, cursor + 18);
+    const nameLen = readU16(bytes, cursor + 26);
+    const extraLen = readU16(bytes, cursor + 28);
+    const filePath = decoder.decode(bytes.subarray(cursor + 30, cursor + 30 + nameLen));
+    const dataStart = cursor + 30 + nameLen + extraLen;
+    const rawSlice = bytes.subarray(dataStart, Math.min(bytes.length, dataStart + compSize));
+    cursor = dataStart + compSize;
+    if (!filePath.endsWith('/')) {
+      const data = method === 8 ? await inflateRawBytes(rawSlice).catch(() => rawSlice) : rawSlice;
+      entries.push({ path: filePath, data: new Uint8Array(data), text: decoder.decode(data) });
+    }
+  }
+
+  return entries;
+}
+

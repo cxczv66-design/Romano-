@@ -1,7 +1,8 @@
-import type { NexusAppMock, NexusMockGame } from '../../data/nexusMockData';
+import { useEffect, useState } from 'react';
+import type { NexusAppIconKey, NexusArtKey } from '../../data/nexusMockData';
 
 const ART_STYLES: Record<
-  NexusMockGame['artKey'],
+  NexusArtKey,
   { gradient: string; badge: string; title: string; subtitle?: string; accent: string }
 > = {
   gtav: {
@@ -125,32 +126,32 @@ const ART_STYLES: Record<
   },
 };
 
+const REAL_PS3_ID_REGEX = /^(?:BLES|BCES|BLUS|BCUS|NPUB|NPUA|NPEB|NPEA|BLJM|BCJS|BLAS|BCAS|BLJS|NPJB)[0-9]{5}$/;
+
 export function NexusPosterArt({
   artKey,
   showPs3Bar = true,
   className = '',
   customImage,
   fallbackTitle,
+  titleId,
 }: {
-  artKey?: NexusMockGame['artKey'];
+  artKey?: NexusArtKey;
   showPs3Bar?: boolean;
   className?: string;
   customImage?: string;
   fallbackTitle?: string;
+  titleId?: string;
 }) {
-  if (customImage) {
-    return (
-      <div className={`relative overflow-hidden bg-slate-950 ${className}`}>
-        {showPs3Bar && (
-          <div className="flex h-4 items-center justify-between bg-black/95 px-2 text-[8px] font-bold tracking-widest text-white border-b border-white/15">
-            <span className="font-display">PS3</span>
-            <span className="text-[7px] text-cyan-300">NEXUS</span>
-          </div>
-        )}
-        <img src={customImage} alt={fallbackTitle || ''} className="h-full w-full object-cover" />
-      </div>
-    );
-  }
+  const normalizedId = titleId?.toUpperCase().trim() || '';
+  const coverSrc = customImage || (REAL_PS3_ID_REGEX.test(normalizedId) ? `/api/covers/${normalizedId}` : '');
+  const [coverLoaded, setCoverLoaded] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
+
+  useEffect(() => {
+    setCoverLoaded(false);
+    setCoverFailed(false);
+  }, [coverSrc]);
 
   const style = artKey ? ART_STYLES[artKey] : ART_STYLES.galaxy;
 
@@ -167,6 +168,19 @@ export function NexusPosterArt({
       )}
 
       <div className={`relative flex flex-1 flex-col items-center justify-center bg-gradient-to-br ${style.gradient} p-2 text-center overflow-hidden`}>
+        {coverSrc && !coverFailed && (
+          <img
+            src={coverSrc}
+            alt={fallbackTitle || normalizedId}
+            loading="lazy"
+            onLoad={() => setCoverLoaded(true)}
+            onError={() => setCoverFailed(true)}
+            className={`absolute inset-0 z-20 h-full w-full object-cover transition-opacity duration-300 ${
+              coverLoaded ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
+
         {/* Subtle diagonal shine & grid */}
         <div
           aria-hidden="true"
@@ -208,7 +222,7 @@ export function NexusPosterArt({
   );
 }
 
-export function NexusAppIcon({ iconKey }: { iconKey: NexusAppMock['iconKey'] }) {
+export function NexusAppIcon({ iconKey }: { iconKey: NexusAppIconKey }) {
   switch (iconKey) {
     case 'retroarch':
       return (

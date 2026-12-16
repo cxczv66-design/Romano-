@@ -22,8 +22,13 @@ export function buildCatalogRepoCachePayload(
       .replace(/[^A-Z0-9]/g, '')
       .padEnd(9, '0')
       .slice(0, 9);
-  const safeAppName = (config.appName || 'CellXMB Studio').trim();
-  const slice = items.slice(0, 16384);
+  const safeAppName = (config.appName || 'NEXUS PS3').trim();
+  const prioritized = [...items].sort((a, b) => {
+    const aLive = a.downloadUrl && /^https?:\/\//i.test(a.downloadUrl) ? 1 : 0;
+    const bLive = b.downloadUrl && /^https?:\/\//i.test(b.downloadUrl) ? 1 : 0;
+    return bLive - aLive;
+  });
+  const slice = prioritized.slice(0, 16384);
 
   return {
     repoName: safeAppName,
@@ -32,8 +37,11 @@ export function buildCatalogRepoCachePayload(
     totalItems: slice.length,
     items: slice.map((it) => {
       const slug = it.title.replace(/[^A-Za-z0-9_.-]+/g, '_').slice(0, 48) || it.titleId;
+      const hasLiveUrl = Boolean(it.downloadUrl && /^https?:\/\//i.test(it.downloadUrl));
       const ps3Path = it.sourceNote.startsWith('/')
         ? it.sourceNote
+        : hasLiveUrl
+        ? `/packages/${slug}.pkg`
         : it.category === 'retro'
         ? `/dev_hdd0/ROMS/${slug}.zip`
         : it.category === 'classics'
@@ -42,7 +50,7 @@ export function buildCatalogRepoCachePayload(
         ? `/packages/${slug}.pkg`
         : `/net0/PS3ISO/${slug}.iso`;
       return {
-        title: it.title,
+        title: it.title.slice(0, 47),
         titleId: it.titleId,
         category:
           it.category === 'retro'
@@ -55,7 +63,7 @@ export function buildCatalogRepoCachePayload(
             ? 'themes'
             : 'games',
         region: it.region,
-        format: it.formats[0] ?? 'ISO',
+        format: it.formats[0] ?? (hasLiveUrl ? 'PKG' : 'ISO'),
         sizeMb: it.sizeMb,
         coverAccent: it.coverAccent,
         path: ps3Path,

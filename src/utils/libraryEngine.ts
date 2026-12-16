@@ -158,6 +158,8 @@ export function generateGitHubRepoFiles(
   const cleanAccent = /^#[0-9A-Fa-f]{6}$/.test(accentHex) ? accentHex.slice(1) : '2563EB';
   const accentArgb = `0xFF${cleanAccent.toUpperCase()}`;
 
+  const safeRepoUrl = (config.defaultRepoUrl.trim() || 'https://raw.githubusercontent.com/your-user/your-repo/main/repos.example.json').replace(/["\\]/g, '');
+
   const workflowYml = `name: Auto-Build PS3 Homebrew PKG
 
 on:
@@ -180,6 +182,7 @@ jobs:
 
       - name: Compile EBOOT.BIN & Auto-Package (.pkg)
         run: |
+          export PORTLIBS="\${PORTLIBS:-\${PS3DEV}/portlibs/ppu}"
           make clean
           make pkg
           sha1sum *.pkg > PKG_SHA1.txt
@@ -204,11 +207,15 @@ jobs:
             PKG_SHA1.txt
 `;
 
-  const makefile = `# ${safeAppName} — PSL1GHT Build Configuration
+  const makefile = `# ${safeAppName} — PSL1GHT + libcurl/PolarSSL Build Configuration
 .SUFFIXES:
 
 ifeq ($(strip $(PSL1GHT)),)
 $(error "Please set PSL1GHT in your environment.")
+endif
+
+ifeq ($(strip $(PORTLIBS)),)
+export PORTLIBS := $(PS3DEV)/portlibs/ppu
 endif
 
 TARGET      := ${safeRepo}
@@ -225,9 +232,9 @@ CONTENTID   := UP0001-${safeTitleId}_00-0000000000000001
 
 include $(PSL1GHT)/ppu_rules
 
-CFLAGS      := -g -O2 -Wall -mcpu=cell $(MACHDEP) -I$(INCLUDES) $(INCLUDE)
-LDFLAGS     := $(MACHDEP) -Wl,-Map,$(TARGET).map
-LIBS        := -lrsx -lgcm_sys -laudio -lnet -lnetctl -lio -lsysutil -lsysmodule -lm
+CFLAGS      := -g -O2 -Wall -std=gnu99 -mcpu=cell $(MACHDEP) -I$(INCLUDES) $(INCLUDE) -I$(PORTLIBS)/include
+LDFLAGS     := $(MACHDEP) -Wl,-Map,$(TARGET).map -L$(PORTLIBS)/lib $(LIBPATHS)
+LIBS        := -lcurl -lpolarssl -lz -lrsx -lgcm_sys -laudio -lnet -lnetctl -lio -lsysutil -lsysmodule -lrt -llv2 -lm
 
 CFILES      := $(wildcard $(SOURCES)/*.c)
 OBJS        := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
@@ -241,15 +248,18 @@ $(BUILD)/%.o: $(SOURCES)/%.c
 
 $(TARGET).elf: $(OBJS)
 \t@echo "Linking $@..."
-\t@$(CC) $(OBJS) $(LDFLAGS) $(LIBPATHS) $(LIBS) -o $@
+\t@$(CC) $(OBJS) $(LDFLAGS) $(LIBS) -o $@
 
 $(TARGET).self: $(TARGET).elf
-\t@echo "Signing SELF / FSELF..."
-\t@$(FSELF) $< $@
+\t@echo "Linking SPRX stubs & signing SELF..."
+\t@mkdir -p $(BUILD)
+\t@$(STRIP) $< -o $(BUILD)/$(TARGET).elf
+\t@$(SPRX) $(BUILD)/$(TARGET).elf
+\t@$(SELF) $(BUILD)/$(TARGET).elf $@
 
 pkg: $(TARGET).self
 \t@mkdir -p pkgfiles/USRDIR
-\t@cp $(TARGET).self pkgfiles/USRDIR/EBOOT.BIN
+\t@$(SELF_NPDRM) $(BUILD)/$(TARGET).elf pkgfiles/USRDIR/EBOOT.BIN $(CONTENTID)
 \t@cp pkg/PARAM.SFO pkgfiles/PARAM.SFO
 \t@if [ -f "$(ICON0)" ]; then cp $(ICON0) pkgfiles/ICON0.PNG; fi
 \t@if [ -f "$(PIC1)" ]; then cp $(PIC1) pkgfiles/PIC1.PNG; fi
@@ -261,8 +271,8 @@ clean:
 \t@rm -rf $(BUILD) $(TARGET).elf $(TARGET).self $(TARGET).map pkgfiles *.pkg
 `;
 
-  const uiRsxH = `#ifndef CELLXMB_UI_RSX_H
-#define CELLXMB_UI_RSX_H
+  const uiRsxH = `#ifndef NEXUS_UI_RSX_H
+#define NEXUS_UI_RSX_H
 
 #include <rsx/rsx.h>
 #include <ppu-types.h>
@@ -273,6 +283,7 @@ clean:
 
 typedef struct {
     gcmContextData *ctx;
+    void *host_addr;
     u32 *buffers[2];
     u32 offsets[2];
     u32 current_buf;
@@ -295,6 +306,7 @@ void rsx_ui_flip(rsx_fb_t *fb);
 
   const uiRsxC = `#include "ui_rsx.h"
 
+#include <malloc.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -309,11 +321,26 @@ typedef struct {
 static const glyph5x7_t FONT_GLYPHS[] = {
     {' ', {0x00,0x00,0x00,0x00,0x00,0x00,0x00}},
     {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
+    {'_', {0x00,0x00,0x00,0x00,0x00,0x00,0x1F}},
     {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}},
+    {',', {0x00,0x00,0x00,0x00,0x04,0x04,0x08}},
     {':', {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}},
+    {';', {0x00,0x0C,0x0C,0x00,0x04,0x04,0x08}},
     {'/', {0x01,0x02,0x04,0x08,0x10,0x00,0x00}},
+    {'(', {0x02,0x04,0x08,0x08,0x08,0x04,0x02}},
+    {')', {0x08,0x04,0x02,0x02,0x02,0x04,0x08}},
     {'[', {0x0E,0x08,0x08,0x08,0x08,0x08,0x0E}},
     {']', {0x0E,0x02,0x02,0x02,0x02,0x02,0x0E}},
+    {'+', {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
+    {'=', {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}},
+    {'!', {0x04,0x04,0x04,0x04,0x04,0x00,0x04}},
+    {'?', {0x0E,0x11,0x01,0x02,0x04,0x00,0x04}},
+    {'\\'', {0x04,0x04,0x08,0x00,0x00,0x00,0x00}},
+    {'&', {0x0C,0x12,0x14,0x08,0x15,0x12,0x0D}},
+    {'*', {0x00,0x15,0x0E,0x1F,0x0E,0x15,0x00}},
+    {'#', {0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A}},
+    {'<', {0x02,0x04,0x08,0x10,0x08,0x04,0x02}},
+    {'>', {0x08,0x04,0x02,0x01,0x02,0x04,0x08}},
     {'%', {0x19,0x1A,0x04,0x08,0x13,0x03,0x00}},
     {'0', {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}},
     {'1', {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}},
@@ -363,11 +390,15 @@ static const u8* find_glyph(char c) {
 }
 
 int rsx_ui_init(rsx_fb_t *fb) {
-    void *host_addr = memalign(0x100000, 0x100000);
-    if (!host_addr) return -1;
+    memset(fb, 0, sizeof(*fb));
+    fb->host_addr = memalign(0x100000, 0x100000);
+    if (!fb->host_addr) return -1;
 
-    fb->ctx = rsxInit(0x10000, 0x100000, host_addr);
-    if (!fb->ctx) return -2;
+    if (rsxInit(&fb->ctx, 0x10000, 0x100000, fb->host_addr) != 0 || !fb->ctx) {
+        free(fb->host_addr);
+        fb->host_addr = NULL;
+        return -2;
+    }
 
     videoState state;
     videoGetState(0, 0, &state);
@@ -376,6 +407,7 @@ int rsx_ui_init(rsx_fb_t *fb) {
     memset(&vconfig, 0, sizeof(vconfig));
     vconfig.resolution = VIDEO_RESOLUTION_720;
     vconfig.format = VIDEO_BUFFER_FORMAT_XRGB;
+    vconfig.aspect = VIDEO_ASPECT_AUTO;
     vconfig.pitch = SCREEN_W * 4;
     videoConfigure(0, &vconfig, NULL, 0);
 
@@ -398,7 +430,17 @@ int rsx_ui_init(rsx_fb_t *fb) {
 
 void rsx_ui_shutdown(rsx_fb_t *fb) {
     if (fb->ctx) {
-        rsxFinish(fb->ctx, 1);
+        rsxFlushBuffer(fb->ctx);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (fb->buffers[i]) {
+            rsxFree(fb->buffers[i]);
+            fb->buffers[i] = NULL;
+        }
+    }
+    if (fb->host_addr) {
+        free(fb->host_addr);
+        fb->host_addr = NULL;
     }
 }
 
@@ -407,12 +449,12 @@ void rsx_ui_clear_wave(rsx_fb_t *fb, u32 frame_tick) {
     u32 ar = (ACCENT_COLOR >> 16) & 0xFF;
     u32 ag = (ACCENT_COLOR >> 8) & 0xFF;
     u32 ab = ACCENT_COLOR & 0xFF;
-    float phase = (float)frame_tick * 0.03f;
+    float phase = (float)frame_tick * 0.028f;
 
     for (u32 y = 0; y < fb->height; y++) {
-        u32 base_r = 9 + (y * 8) / fb->height;
-        u32 base_g = 13 + (y * 10) / fb->height;
-        u32 base_b = 22 + (y * 14) / fb->height;
+        u32 base_r = 6 + (y * 7) / fb->height;
+        u32 base_g = 11 + (y * 12) / fb->height;
+        u32 base_b = 24 + (y * 20) / fb->height;
         u32 base = 0xFF000000U | (base_r << 16) | (base_g << 8) | base_b;
         u32 *row = dst + y * fb->width;
         for (u32 x = 0; x < fb->width; x++) {
@@ -422,15 +464,26 @@ void rsx_ui_clear_wave(rsx_fb_t *fb, u32 frame_tick) {
 
     for (u32 x = 0; x < fb->width; x++) {
         float nx = (float)x / (float)fb->width;
-        int cy = (int)((0.58f + 0.10f * sinf(nx * 5.0f + phase)) * (float)fb->height);
-        for (int dy = -26; dy <= 26; dy++) {
-            int py = cy + dy;
+        int cy1 = (int)((0.52f + 0.09f * sinf(nx * 5.2f + phase)) * (float)fb->height);
+        for (int dy = -28; dy <= 28; dy++) {
+            int py = cy1 + dy;
             if (py < 0 || py >= (int)fb->height) continue;
-            float fade = 1.0f - (float)abs(dy) / 26.0f;
-            float w = fade * fade * 0.35f;
-            u32 r = 9 + (u32)(ar * w);
-            u32 g = 13 + (u32)(ag * w);
-            u32 b = 24 + (u32)(ab * w);
+            float fade = 1.0f - (float)abs(dy) / 28.0f;
+            float w = fade * fade * 0.36f;
+            u32 r = 7 + (u32)(ar * w);
+            u32 g = 14 + (u32)(ag * w);
+            u32 b = 28 + (u32)(ab * w);
+            dst[(u32)py * fb->width + x] = 0xFF000000U | (r << 16) | (g << 8) | b;
+        }
+        int cy2 = (int)((0.66f + 0.07f * cosf(nx * 4.4f - phase * 0.8f)) * (float)fb->height);
+        for (int dy = -16; dy <= 16; dy++) {
+            int py = cy2 + dy;
+            if (py < 0 || py >= (int)fb->height) continue;
+            float fade = 1.0f - (float)abs(dy) / 16.0f;
+            float w = fade * fade * 0.24f;
+            u32 r = 6 + (u32)(0x22 * w);
+            u32 g = 16 + (u32)(0xD3 * w);
+            u32 b = 34 + (u32)(0xEE * w);
             dst[(u32)py * fb->width + x] = 0xFF000000U | (r << 16) | (g << 8) | b;
         }
     }
@@ -457,12 +510,12 @@ void rsx_ui_draw_border(rsx_fb_t *fb, int x, int y, int w, int h, u32 argb) {
 }
 
 void rsx_ui_draw_cover_card(rsx_fb_t *fb, int x, int y, int w, int h, u32 accent, const char *badge) {
-    rsx_ui_fill_rect(fb, x, y, w, h, 0xFF0B1324);
-    rsx_ui_fill_rect(fb, x, y, 10, h, accent);
-    rsx_ui_fill_rect(fb, x + 10, y, w - 10, 14, 0xFF17223B);
+    rsx_ui_fill_rect(fb, x, y, w, h, 0xFF081122);
+    rsx_ui_fill_rect(fb, x, y, 8, h, accent);
+    rsx_ui_fill_rect(fb, x + 8, y, w - 8, 12, 0xFF14223D);
     rsx_ui_draw_border(fb, x, y, w, h, accent);
     if (badge && badge[0]) {
-        rsx_ui_draw_text(fb, x + 18, y + (h / 2) - 6, badge, 0xFFFFFFFF, 2);
+        rsx_ui_draw_text(fb, x + 16, y + (h / 2) - 5, badge, 0xFFFFFFFF, 2);
     }
 }
 
@@ -502,15 +555,17 @@ void audio_fx_shutdown(void);
   const audioFxC = `#include "audio_fx.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 #include <audio/audio.h>
 
 static u32 g_audio_port = 0;
+static audioPortConfig g_audio_config;
+static u32 g_audio_block_idx = 1;
 static int g_audio_ready = 0;
 
 int audio_fx_init(void) {
     audioPortParam params;
-    audioPortConfig config;
     if (audioInit() != 0) return -1;
 
     memset(&params, 0, sizeof(params));
@@ -523,28 +578,36 @@ int audio_fx_init(void) {
         audioQuit();
         return -2;
     }
-    audioGetPortConfig(g_audio_port, &config);
+    memset(&g_audio_config, 0, sizeof(g_audio_config));
+    audioGetPortConfig(g_audio_port, &g_audio_config);
     audioPortStart(g_audio_port);
     g_audio_ready = 1;
     return 0;
 }
 
 void audio_fx_play_tone(float freq_hz, int duration_ms) {
-    if (!g_audio_ready) return;
-    float samples[AUDIO_BLOCK_SAMPLES * 2];
+    if (!g_audio_ready || g_audio_config.audioDataStart == 0 || g_audio_config.readIndex == 0) return;
     int blocks = duration_ms / 5;
     if (blocks < 1) blocks = 1;
-    if (blocks > 8) blocks = 8;
+    if (blocks > 4) blocks = 4;
+
+    volatile u64 *read_ptr = (volatile u64 *)(uintptr_t)g_audio_config.readIndex;
+    float *base = (float *)(uintptr_t)g_audio_config.audioDataStart;
 
     for (int b = 0; b < blocks; b++) {
+        u64 hw_block = *read_ptr;
+        if (g_audio_block_idx == (u32)hw_block) {
+            g_audio_block_idx = (g_audio_block_idx + 1) % AUDIO_BLOCK_8;
+        }
+        float *buf = base + (2 * AUDIO_BLOCK_SAMPLES * g_audio_block_idx);
         for (int i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
             float t = (float)(b * AUDIO_BLOCK_SAMPLES + i) / 48000.0f;
             float env = 1.0f - ((float)b / (float)blocks);
             float v = sinf(2.0f * 3.1415926f * freq_hz * t) * 0.14f * env;
-            samples[i * 2] = v;
-            samples[i * 2 + 1] = v;
+            buf[i * 2] = v;
+            buf[i * 2 + 1] = v;
         }
-        audioAddData(g_audio_port, samples, AUDIO_BLOCK_SAMPLES);
+        g_audio_block_idx = (g_audio_block_idx + 1) % AUDIO_BLOCK_8;
     }
 }
 
@@ -558,8 +621,8 @@ void audio_fx_shutdown(void) {
 }
 `;
 
-  const sfoPatchH = `#ifndef CELLXMB_SFO_PATCH_H
-#define CELLXMB_SFO_PATCH_H
+  const sfoPatchH = `#ifndef NEXUS_SFO_PATCH_H
+#define NEXUS_SFO_PATCH_H
 
 int patch_param_sfo_sysver(const char *sfo_path, const char *target_ver);
 void launch_self_with_arg(const char *eboot_path, const char *arg_path);
@@ -571,7 +634,7 @@ void launch_self_with_arg(const char *eboot_path, const char *arg_path);
 
 #include <stdio.h>
 #include <string.h>
-#include <sys/process.h>
+#include <lv2/process.h>
 
 /* Patch PS3_SYSTEM_VER string in an existing PARAM.SFO for universal CFW/HEN boot */
 int patch_param_sfo_sysver(const char *sfo_path, const char *target_ver) {
@@ -606,10 +669,11 @@ void launch_self_with_arg(const char *eboot_path, const char *arg_path) {
 }
 `;
 
-  const netClientH = `#ifndef CELLXMB_NET_CLIENT_H
-#define CELLXMB_NET_CLIENT_H
+  const netClientH = `#ifndef NEXUS_NET_CLIENT_H
+#define NEXUS_NET_CLIENT_H
 
 #include <stddef.h>
+#include <ppu-types.h>
 
 #define MAX_PS3_CATALOG 16384
 
@@ -634,6 +698,7 @@ typedef struct {
     char region[8];
     char format[12];
     char path[128];
+    char download_url[256];
     char sha1[44];
     u32 cover_accent;
     int size_mb;
@@ -645,15 +710,26 @@ typedef struct {
     volatile int progress;
     volatile int done;
     volatile int error_code;
+    volatile u64 bytes_done;
+    volatile u64 bytes_total;
     char title[48];
     char sha1_actual[44];
+    char dest_path[192];
 } bg_download_state_t;
 
 int webman_http_command(const char *host, int port, const char *http_path, char *resp_buf, size_t resp_len);
+int fetch_url_to_file_resume(
+    const char *url,
+    const char *dest_path,
+    volatile int *progress_out,
+    volatile u64 *bytes_done_out,
+    volatile u64 *bytes_total_out
+);
 int fetch_http_to_file_resume(const char *host, int port, const char *http_path, const char *dest_path, volatile int *progress_out);
 int sha1_file_hex(const char *path, char out_hex[41]);
 int parse_repo_entries(const char *json_buf, repo_entry_t *out_items, int max_items);
 void sort_repo_entries(repo_entry_t *items, int count, catalog_sort_t sort_mode);
+int start_bg_url_download(const char *url, const char *pkg_filename, const char *title);
 int start_bg_pkg_download(const char *host, int port, const char *http_path, const char *pkg_filename, const char *title);
 const bg_download_state_t* get_bg_download_state(void);
 
@@ -665,7 +741,10 @@ const bg_download_state_t* get_bg_download_state(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
+#include <curl/curl.h>
+#include <lv2/sysfs.h>
 #include <net/net.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -673,12 +752,23 @@ const bg_download_state_t* get_bg_download_state(void);
 #include <sys/thread.h>
 #include <sys/stat.h>
 
+#define NEXUS_USER_AGENT "Mozilla/5.0 (PLAYSTATION 3; 1.00)"
+
 typedef struct {
-    char host[64];
-    int port;
-    char http_path[192];
+    char url[320];
     char dest_path[192];
 } dl_thread_args_t;
+
+typedef struct {
+    FILE *fp;
+    char part_path[224];
+    u64 resume_offset;
+    int checked_http_code;
+    CURL *curl;
+    volatile int *progress_out;
+    volatile u64 *bytes_done_out;
+    volatile u64 *bytes_total_out;
+} curl_dl_ctx_t;
 
 static bg_download_state_t g_dl_state;
 
@@ -744,7 +834,7 @@ int sha1_file_hex(const char *path, char out_hex[41]) {
             block[n++] = 0x80;
             if (n > 56) {
                 while (n < 64) block[n++] = 0;
-                finished = 2; /* need one more padding block */
+                finished = 2;
             } else {
                 while (n < 56) block[n++] = 0;
                 u64 bits = total_bytes * 8ULL;
@@ -785,67 +875,172 @@ int sha1_file_hex(const char *path, char out_hex[41]) {
     return 0;
 }
 
-int fetch_http_to_file_resume(const char *host, int port, const char *http_path, const char *dest_path, volatile int *progress_out) {
-    char part_path[224];
-    snprintf(part_path, sizeof(part_path), "%s.part", dest_path);
-
-    struct stat st;
-    long resume_offset = (stat(part_path, &st) == 0 && st.st_size > 0) ? (long)st.st_size : 0;
-
-    int sock = open_tcp_socket(host, port);
-    if (sock < 0) return -1;
-
-    char req[512];
-    int n = snprintf(req, sizeof(req),
-        "GET %s HTTP/1.0\\r\\nHost: %s\\r\\nRange: bytes=%ld-\\r\\nConnection: close\\r\\n\\r\\n",
-        http_path, host, resume_offset);
-    send(sock, req, (size_t)n, 0);
-
-    FILE *fp = fopen(part_path, resume_offset > 0 ? "ab" : "wb");
-    if (!fp) { close(sock); return -2; }
-
-    char buf[4096];
-    int header_done = 0;
-    long total_written = resume_offset;
-    ssize_t r;
-    while ((r = recv(sock, buf, sizeof(buf), 0)) > 0) {
-        if (!header_done) {
-            buf[r < (ssize_t)sizeof(buf) ? r : (ssize_t)sizeof(buf) - 1] = '\\0';
-            char *body = strstr(buf, "\\r\\n\\r\\n");
-            if (body) {
-                header_done = 1;
-                body += 4;
-                size_t offset = (size_t)(body - buf);
-                if ((ssize_t)offset < r) {
-                    fwrite(body, 1, (size_t)r - offset, fp);
-                    total_written += (long)((size_t)r - offset);
-                }
-            }
-        } else {
-            fwrite(buf, 1, (size_t)r, fp);
-            total_written += (long)r;
-        }
-        if (progress_out) {
-            int pct = (int)((total_written / 1024L) % 95) + 5;
-            *progress_out = pct;
+static size_t curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata) {
+    curl_dl_ctx_t *ctx = (curl_dl_ctx_t *)userdata;
+    size_t bytes = size * nmemb;
+    if (!ctx->checked_http_code && ctx->curl) {
+        long http_code = 0;
+        curl_easy_getinfo(ctx->curl, CURLINFO_RESPONSE_CODE, &http_code);
+        ctx->checked_http_code = 1;
+        if (ctx->resume_offset > 0 && http_code == 200) {
+            if (ctx->fp) fclose(ctx->fp);
+            ctx->fp = fopen(ctx->part_path, "wb");
+            ctx->resume_offset = 0;
         }
     }
+    if (!ctx->fp) return 0;
+    return fwrite(ptr, 1, bytes, ctx->fp);
+}
 
-    fclose(fp);
-    close(sock);
-    rename(part_path, dest_path);
+#ifdef CURLOPT_XFERINFOFUNCTION
+static int curl_xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+    (void)ultotal;
+    (void)ulnow;
+    curl_dl_ctx_t *ctx = (curl_dl_ctx_t *)clientp;
+    u64 done = ctx->resume_offset + (dlnow > 0 ? (u64)dlnow : 0ULL);
+    u64 total = (dltotal > 0) ? (ctx->resume_offset + (u64)dltotal) : 0ULL;
+    if (ctx->bytes_done_out) *ctx->bytes_done_out = done;
+    if (ctx->bytes_total_out) *ctx->bytes_total_out = total;
+    if (ctx->progress_out) {
+        if (total > 0) {
+            int pct = (int)((done * 100ULL) / total);
+            if (pct > 100) pct = 100;
+            *ctx->progress_out = pct;
+        } else {
+            *ctx->progress_out = (int)((done / 65536ULL) % 90ULL) + 5;
+        }
+    }
+    return 0;
+}
+#else
+static int curl_prog_cb(void *clientp, double dltotal, double dlnow, double ultotal, double ulnow) {
+    (void)ultotal;
+    (void)ulnow;
+    curl_dl_ctx_t *ctx = (curl_dl_ctx_t *)clientp;
+    u64 done = ctx->resume_offset + (dlnow > 0.0 ? (u64)dlnow : 0ULL);
+    u64 total = (dltotal > 0.0) ? (ctx->resume_offset + (u64)dltotal) : 0ULL;
+    if (ctx->bytes_done_out) *ctx->bytes_done_out = done;
+    if (ctx->bytes_total_out) *ctx->bytes_total_out = total;
+    if (ctx->progress_out) {
+        if (total > 0) {
+            int pct = (int)((done * 100ULL) / total);
+            if (pct > 100) pct = 100;
+            *ctx->progress_out = pct;
+        } else {
+            *ctx->progress_out = (int)((done / 65536ULL) % 90ULL) + 5;
+        }
+    }
+    return 0;
+}
+#endif
+
+/* Direct HTTPS/HTTP download with PolarSSL TLS 1.2, 301/302 redirect follow & .part resume */
+int fetch_url_to_file_resume(
+    const char *url,
+    const char *dest_path,
+    volatile int *progress_out,
+    volatile u64 *bytes_done_out,
+    volatile u64 *bytes_total_out
+) {
+    if (!url || (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)) {
+        return -1;
+    }
+
+    sysFsMkdir("/dev_hdd0/packages", 0777);
+
+    curl_dl_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    snprintf(ctx.part_path, sizeof(ctx.part_path), "%s.part", dest_path);
+    ctx.progress_out = progress_out;
+    ctx.bytes_done_out = bytes_done_out;
+    ctx.bytes_total_out = bytes_total_out;
+
+    struct stat st;
+    if (stat(ctx.part_path, &st) == 0 && st.st_size > 0) {
+        ctx.resume_offset = (u64)st.st_size;
+    }
+
+    ctx.fp = fopen(ctx.part_path, ctx.resume_offset > 0 ? "ab" : "wb");
+    if (!ctx.fp) return -2;
+
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        fclose(ctx.fp);
+        return -3;
+    }
+    ctx.curl = curl;
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, NEXUS_USER_AGENT);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 16L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+#ifdef CURLOPT_XFERINFOFUNCTION
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_xfer_cb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
+#else
+    curl_easy_setopt(curl, CURLOPT_PROGRESSFUNCTION, curl_prog_cb);
+    curl_easy_setopt(curl, CURLOPT_PROGRESSDATA, &ctx);
+#endif
+
+    if (ctx.resume_offset > 0) {
+        curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, (curl_off_t)ctx.resume_offset);
+    }
+
+    CURLcode res = curl_easy_perform(curl);
+    if (ctx.fp) {
+        fclose(ctx.fp);
+        ctx.fp = NULL;
+    }
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK) {
+        return -(100 + (int)res);
+    }
+
+    unlink(dest_path);
+    if (rename(ctx.part_path, dest_path) != 0) {
+        return -4;
+    }
     if (progress_out) *progress_out = 100;
     return 0;
 }
 
+int fetch_http_to_file_resume(const char *host, int port, const char *http_path, const char *dest_path, volatile int *progress_out) {
+    char url[320];
+    if (http_path && (strncmp(http_path, "http://", 7) == 0 || strncmp(http_path, "https://", 8) == 0)) {
+        snprintf(url, sizeof(url), "%s", http_path);
+    } else {
+        const char *slash = (http_path && http_path[0] == '/') ? "" : "/";
+        snprintf(url, sizeof(url), "http://%s:%d%s%s", host, port, slash, http_path ? http_path : "");
+    }
+    return fetch_url_to_file_resume(url, dest_path, progress_out, NULL, NULL);
+}
+
 static void dl_worker_entry(void *arg) {
     dl_thread_args_t *a = (dl_thread_args_t *)arg;
-    int rc = fetch_http_to_file_resume(a->host, a->port, a->http_path, a->dest_path, &g_dl_state.progress);
+    int rc = fetch_url_to_file_resume(
+        a->url,
+        a->dest_path,
+        &g_dl_state.progress,
+        &g_dl_state.bytes_done,
+        &g_dl_state.bytes_total
+    );
     if (rc == 0) {
         sha1_file_hex(a->dest_path, g_dl_state.sha1_actual);
         char install_cmd[256];
         snprintf(install_cmd, sizeof(install_cmd), "/install.ps3%s", a->dest_path);
         webman_http_command("127.0.0.1", 80, install_cmd, NULL, 0);
+        webman_http_command("127.0.0.1", 80, "/popup.ps3?NEXUS%20PKG%20Ready", NULL, 0);
     }
     g_dl_state.error_code = rc;
     g_dl_state.done = 1;
@@ -854,22 +1049,43 @@ static void dl_worker_entry(void *arg) {
     sysThreadExit(0);
 }
 
-int start_bg_pkg_download(const char *host, int port, const char *http_path, const char *pkg_filename, const char *title) {
+static void sanitize_pkg_name(const char *raw, char *out, size_t max_len) {
+    size_t j = 0;
+    for (size_t i = 0; raw && raw[i] && j + 1 < max_len; i++) {
+        char ch = raw[i];
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.') {
+            out[j++] = ch;
+        } else {
+            out[j++] = '_';
+        }
+    }
+    if (j == 0) {
+        snprintf(out, max_len, "nexus_pkg.pkg");
+        return;
+    }
+    out[j] = '\\0';
+}
+
+int start_bg_url_download(const char *url, const char *pkg_filename, const char *title) {
+    if (!url || (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)) {
+        return -4;
+    }
     if (g_dl_state.active) return -1;
     dl_thread_args_t *args = (dl_thread_args_t *)malloc(sizeof(dl_thread_args_t));
     if (!args) return -2;
 
+    char clean_name[64];
+    sanitize_pkg_name(pkg_filename, clean_name, sizeof(clean_name));
+
     memset(&g_dl_state, 0, sizeof(g_dl_state));
     g_dl_state.active = 1;
-    snprintf(g_dl_state.title, sizeof(g_dl_state.title), "%s", title);
-
-    snprintf(args->host, sizeof(args->host), "%s", host);
-    args->port = port;
-    snprintf(args->http_path, sizeof(args->http_path), "%s", http_path);
-    snprintf(args->dest_path, sizeof(args->dest_path), "/dev_hdd0/packages/%s", pkg_filename);
+    snprintf(g_dl_state.title, sizeof(g_dl_state.title), "%s", title ? title : "PKG DOWNLOAD");
+    snprintf(args->url, sizeof(args->url), "%s", url);
+    snprintf(args->dest_path, sizeof(args->dest_path), "/dev_hdd0/packages/%s", clean_name);
+    snprintf(g_dl_state.dest_path, sizeof(g_dl_state.dest_path), "%s", args->dest_path);
 
     sys_ppu_thread_t tid;
-    if (sysThreadCreate(&tid, dl_worker_entry, args, 1000, 0x10000, 0, "cellxmb_dl") != 0) {
+    if (sysThreadCreate(&tid, dl_worker_entry, args, 1000, 0x20000, 0, (char *)"nexus_dl") != 0) {
         free(args);
         g_dl_state.active = 0;
         return -3;
@@ -877,39 +1093,69 @@ int start_bg_pkg_download(const char *host, int port, const char *http_path, con
     return 0;
 }
 
+int start_bg_pkg_download(const char *host, int port, const char *http_path, const char *pkg_filename, const char *title) {
+    char url[320];
+    if (http_path && (strncmp(http_path, "http://", 7) == 0 || strncmp(http_path, "https://", 8) == 0)) {
+        snprintf(url, sizeof(url), "%s", http_path);
+    } else {
+        const char *slash = (http_path && http_path[0] == '/') ? "" : "/";
+        snprintf(url, sizeof(url), "http://%s:%d%s%s", host, port, slash, http_path ? http_path : "");
+    }
+    return start_bg_url_download(url, pkg_filename, title);
+}
+
 const bg_download_state_t* get_bg_download_state(void) {
     return &g_dl_state;
 }
 
-static void extract_json_str(const char *obj, const char *key, char *dst, size_t max_len) {
+static void extract_json_str_range(const char *start, const char *end, const char *key, char *dst, size_t max_len) {
     char pat[32];
     snprintf(pat, sizeof(pat), "\\"%s\\"", key);
-    const char *p = strstr(obj, pat);
-    if (!p) return;
-    p = strchr(p + strlen(pat), ':');
-    if (!p) return;
-    p = strchr(p, '"');
-    if (!p) return;
-    p++;
-    const char *end = strchr(p, '"');
-    if (!end) return;
-    size_t len = (size_t)(end - p);
-    if (len >= max_len) len = max_len - 1;
-    memcpy(dst, p, len);
-    dst[len] = '\\0';
+    size_t pat_len = strlen(pat);
+    const char *p = start;
+    while (p && p < end) {
+        p = strstr(p, pat);
+        if (!p || p >= end) return;
+        const char *colon = p + pat_len;
+        while (colon < end && (*colon == ' ' || *colon == '\\t')) colon++;
+        if (colon >= end || *colon != ':') {
+            p += pat_len;
+            continue;
+        }
+        colon++;
+        while (colon < end && (*colon == ' ' || *colon == '\\t')) colon++;
+        if (colon >= end || *colon != '"') return;
+        const char *val_start = colon + 1;
+        const char *val_end = (const char *)memchr(val_start, '"', (size_t)(end - val_start));
+        if (!val_end) return;
+        size_t len = (size_t)(val_end - val_start);
+        if (len >= max_len) len = max_len - 1;
+        memcpy(dst, val_start, len);
+        dst[len] = '\\0';
+        return;
+    }
 }
 
-static int extract_json_int(const char *obj, const char *key, int fallback) {
+static int extract_json_int_range(const char *start, const char *end, const char *key, int fallback) {
     char pat[32];
     snprintf(pat, sizeof(pat), "\\"%s\\"", key);
-    const char *p = strstr(obj, pat);
-    if (!p) return fallback;
-    p = strchr(p + strlen(pat), ':');
-    if (!p) return fallback;
-    p++;
-    while (*p == ' ' || *p == '\\t') p++;
-    int val = atoi(p);
-    return val > 0 ? val : fallback;
+    size_t pat_len = strlen(pat);
+    const char *p = start;
+    while (p && p < end) {
+        p = strstr(p, pat);
+        if (!p || p >= end) return fallback;
+        const char *colon = p + pat_len;
+        while (colon < end && (*colon == ' ' || *colon == '\\t')) colon++;
+        if (colon >= end || *colon != ':') {
+            p += pat_len;
+            continue;
+        }
+        colon++;
+        while (colon < end && (*colon == ' ' || *colon == '\\t')) colon++;
+        int val = atoi(colon);
+        return val > 0 ? val : fallback;
+    }
+    return fallback;
 }
 
 static u32 parse_hex_accent(const char *hex_str) {
@@ -921,31 +1167,43 @@ static u32 parse_hex_accent(const char *hex_str) {
 int parse_repo_entries(const char *json_buf, repo_entry_t *out_items, int max_items) {
     if (!json_buf || !out_items || max_items <= 0) return 0;
     int count = 0;
-    const char *cursor = json_buf;
-    while (count < max_items && (cursor = strstr(cursor, "\\"title\\"")) != NULL) {
+    const char *arr_start = strchr(json_buf, '[');
+    const char *cursor = arr_start ? arr_start : json_buf;
+
+    while (count < max_items) {
+        const char *obj_start = strchr(cursor, '{');
+        if (!obj_start) break;
+        const char *obj_end = strchr(obj_start + 1, '}');
+        if (!obj_end) break;
+
         repo_entry_t *e = &out_items[count];
         memset(e, 0, sizeof(*e));
         snprintf(e->region, sizeof(e->region), "ALL");
         snprintf(e->format, sizeof(e->format), "ISO");
         e->cat = CAT_GAMES;
         e->cover_accent = 0xFF2563EBU;
-        e->size_mb = extract_json_int(cursor, "sizeMb", 64);
-        extract_json_str(cursor, "title", e->title, sizeof(e->title));
-        extract_json_str(cursor, "titleId", e->title_id, sizeof(e->title_id));
-        extract_json_str(cursor, "region", e->region, sizeof(e->region));
-        extract_json_str(cursor, "format", e->format, sizeof(e->format));
-        extract_json_str(cursor, "path", e->path, sizeof(e->path));
+        e->size_mb = extract_json_int_range(obj_start, obj_end, "sizeMb", 64);
+
+        extract_json_str_range(obj_start, obj_end, "title", e->title, sizeof(e->title));
+        extract_json_str_range(obj_start, obj_end, "titleId", e->title_id, sizeof(e->title_id));
+        extract_json_str_range(obj_start, obj_end, "region", e->region, sizeof(e->region));
+        extract_json_str_range(obj_start, obj_end, "format", e->format, sizeof(e->format));
+        extract_json_str_range(obj_start, obj_end, "path", e->path, sizeof(e->path));
+        extract_json_str_range(obj_start, obj_end, "downloadUrl", e->download_url, sizeof(e->download_url));
+
         char cat_buf[24] = {0};
-        extract_json_str(cursor, "category", cat_buf, sizeof(cat_buf));
+        extract_json_str_range(obj_start, obj_end, "category", cat_buf, sizeof(cat_buf));
         if (strcmp(cat_buf, "retro") == 0) e->cat = CAT_RETRO;
         else if (strcmp(cat_buf, "classics") == 0) e->cat = CAT_CLASSICS;
         else if (strcmp(cat_buf, "apps") == 0) e->cat = CAT_APPS;
         else if (strcmp(cat_buf, "themes") == 0) e->cat = CAT_THEMES;
+
         char acc_buf[16] = {0};
-        extract_json_str(cursor, "coverAccent", acc_buf, sizeof(acc_buf));
+        extract_json_str_range(obj_start, obj_end, "coverAccent", acc_buf, sizeof(acc_buf));
         if (acc_buf[0]) e->cover_accent = parse_hex_accent(acc_buf);
+
         if (e->title[0] != '\\0') count++;
-        cursor += 7;
+        cursor = obj_end + 1;
     }
     return count;
 }
@@ -973,7 +1231,7 @@ void sort_repo_entries(repo_entry_t *items, int count, catalog_sort_t sort_mode)
   const mainC = `/*
  * ${safeAppName} (${safeTitleId})
  * Target: ${config.firmwareTarget}
- * High-Scale 16K Dynamic RSX 720p Store + Audio FX + Threaded Range Download + webMAN/ps3netsrv
+ * NEXUS Native PS3 720p Store + libcurl/PolarSSL Direct HTTPS PKG + Resume + webMAN Bridge
  */
 
 #include <stdio.h>
@@ -982,9 +1240,11 @@ void sort_repo_entries(repo_entry_t *items, int count, catalog_sort_t sort_mode)
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include <curl/curl.h>
 #include <io/pad.h>
 #include <net/net.h>
 #include <net/netctl.h>
+#include <sysmodule/sysmodule.h>
 #include <sysutil/sysutil.h>
 
 #include "ui_rsx.h"
@@ -994,7 +1254,8 @@ void sort_repo_entries(repo_entry_t *items, int count, catalog_sort_t sort_mode)
 
 #define APP_TITLE_ID "${safeTitleId}"
 #define APP_VERSION  "${safeVer}"
-#define PAGE_SIZE    5
+#define DEFAULT_REPO_URL "${safeRepoUrl}"
+#define PAGE_SIZE    6
 
 static volatile int app_running = 1;
 
@@ -1006,56 +1267,94 @@ static void sysutil_callback(u64 status, u64 param, void *usrdata) {
     }
 }
 
-static const char *TAB_NAMES[] = {"GAMES", "RETRO", "CLASSICS", "APPS", "THEMES"};
+static const char *TAB_NAMES[] = {"ALL", "PS3", "RETRO", "CLASSICS", "APPS", "THEMES"};
 static const char *SORT_NAMES[] = {"DEFAULT", "A-Z", "SIZE ASC", "SIZE DESC"};
+
+static void clip_copy(char *dst, size_t max_len, const char *src) {
+    if (!src || max_len == 0) return;
+    size_t n = strlen(src);
+    if (n >= max_len) {
+        if (max_len > 4) {
+            memcpy(dst, src, max_len - 4);
+            memcpy(dst + max_len - 4, "...", 4);
+        } else {
+            memcpy(dst, src, max_len - 1);
+            dst[max_len - 1] = '\\0';
+        }
+    } else {
+        memcpy(dst, src, n + 1);
+    }
+}
 
 static int seed_default_catalog(repo_entry_t *items, int max_items) {
     if (max_items < 5) return 0;
-    snprintf(items[0].title, 48, "STELLAR DRIFT ORBITAL");
-    snprintf(items[0].title_id, 16, "STLR00401");
+    snprintf(items[0].title, 48, "RETROARCH CE ALL SYSTEMS");
+    snprintf(items[0].title_id, 16, "RARCH0001");
     snprintf(items[0].region, 8, "ALL");
-    snprintf(items[0].format, 12, "ISO");
-    snprintf(items[0].path, 128, "/net0/PS3ISO/StellarDrift.iso");
-    items[0].cover_accent = 0xFF2563EBU;
-    items[0].size_mb = 420;
-    items[0].cat = CAT_GAMES;
+    snprintf(items[0].format, 12, "PKG");
+    snprintf(items[0].path, 128, "/packages/RetroArch.pkg");
+    snprintf(items[0].download_url, 256, "https://buildbot.libretro.com/stable/1.19.1/playstation/ps3/RetroArch.PS3.DEX.CEX.pkg");
+    items[0].cover_accent = 0xFF10B981U;
+    items[0].size_mb = 195;
+    items[0].cat = CAT_RETRO;
 
-    snprintf(items[1].title, 48, "RETROARCH CE ALL SYSTEMS");
-    snprintf(items[1].title_id, 16, "RARCH0001");
+    snprintf(items[1].title, 48, "WEBMAN MOD FULL INSTALLER");
+    snprintf(items[1].title_id, 16, "WMAN00001");
     snprintf(items[1].region, 8, "ALL");
-    snprintf(items[1].format, 12, "SELF");
-    snprintf(items[1].path, 128, "/dev_hdd0/game/RARCH0001/USRDIR/EBOOT.BIN");
-    items[1].cover_accent = 0xFF10B981U;
-    items[1].size_mb = 195;
-    items[1].cat = CAT_RETRO;
+    snprintf(items[1].format, 12, "PKG");
+    snprintf(items[1].path, 128, "/packages/webMAN_MOD_Installer.pkg");
+    snprintf(items[1].download_url, 256, "https://github.com/aldostools/webMAN-MOD/releases/latest/download/webMAN_MOD_Installer.pkg");
+    items[1].cover_accent = 0xFF8B5CF6U;
+    items[1].size_mb = 18;
+    items[1].cat = CAT_APPS;
 
-    snprintf(items[2].title, 48, "PS2 CLASSICS LAUNCHER");
-    snprintf(items[2].title_id, 16, "PS2U10000");
+    snprintf(items[2].title, 48, "APOLLO SAVE TOOL PS3");
+    snprintf(items[2].title_id, 16, "NP0APOLLO");
     snprintf(items[2].region, 8, "ALL");
-    snprintf(items[2].format, 12, "ISO");
-    snprintf(items[2].path, 128, "/net0/PS2ISO/Classics.iso");
-    items[2].cover_accent = 0xFFF59E0BU;
-    items[2].size_mb = 36;
-    items[2].cat = CAT_CLASSICS;
+    snprintf(items[2].format, 12, "PKG");
+    snprintf(items[2].path, 128, "/packages/apollo-ps3.pkg");
+    snprintf(items[2].download_url, 256, "https://github.com/bucanero/apollo-ps3/releases/latest/download/apollo-ps3.pkg");
+    items[2].cover_accent = 0xFF2563EBU;
+    items[2].size_mb = 14;
+    items[2].cat = CAT_APPS;
 
-    snprintf(items[3].title, 48, "WEBMAN MOD FULL BRIDGE");
-    snprintf(items[3].title_id, 16, "WMAN00001");
+    snprintf(items[3].title, 48, "STELLAR DRIFT ORBITAL");
+    snprintf(items[3].title_id, 16, "STLR00401");
     snprintf(items[3].region, 8, "ALL");
-    snprintf(items[3].format, 12, "PKG");
-    snprintf(items[3].path, 128, "/packages/webman_mod.pkg");
-    items[3].cover_accent = 0xFF8B5CF6U;
-    items[3].size_mb = 18;
-    items[3].cat = CAT_APPS;
+    snprintf(items[3].format, 12, "ISO");
+    snprintf(items[3].path, 128, "/net0/PS3ISO/StellarDrift.iso");
+    items[3].cover_accent = 0xFF0EA5E9U;
+    items[3].size_mb = 420;
+    items[3].cat = CAT_GAMES;
 
-    snprintf(items[4].title, 48, "XMB OBSIDIAN WAVE THEME");
-    snprintf(items[4].title_id, 16, "XMBW00001");
+    snprintf(items[4].title, 48, "PS2 CLASSICS LAUNCHER");
+    snprintf(items[4].title_id, 16, "PS2U10000");
     snprintf(items[4].region, 8, "ALL");
-    snprintf(items[4].format, 12, "PKG");
-    snprintf(items[4].path, 128, "/dev_hdd0/theme/Obsidian.p3t");
-    items[4].cover_accent = 0xFFEC4899U;
-    items[4].size_mb = 12;
-    items[4].cat = CAT_THEMES;
+    snprintf(items[4].format, 12, "ISO");
+    snprintf(items[4].path, 128, "/net0/PS2ISO/Classics.iso");
+    items[4].cover_accent = 0xFFF59E0BU;
+    items[4].size_mb = 36;
+    items[4].cat = CAT_CLASSICS;
     return 5;
+}
+
+static void resolve_sync_url(char *out_url, size_t max_len) {
+    const char *override_path = "/dev_hdd0/game/" APP_TITLE_ID "/USRDIR/repo_url.txt";
+    FILE *fp = fopen(override_path, "rb");
+    if (fp) {
+        if (fgets(out_url, (int)max_len, fp) != NULL) {
+            size_t len = strlen(out_url);
+            while (len > 0 && (out_url[len - 1] == '\\n' || out_url[len - 1] == '\\r' || out_url[len - 1] == ' ')) {
+                out_url[--len] = '\\0';
+            }
+            if (strncmp(out_url, "http://", 7) == 0 || strncmp(out_url, "https://", 8) == 0) {
+                fclose(fp);
+                return;
+            }
+        }
+        fclose(fp);
+    }
+    snprintf(out_url, max_len, "%s", DEFAULT_REPO_URL);
 }
 
 int main(int argc, const char *argv[]) {
@@ -1068,18 +1367,23 @@ int main(int argc, const char *argv[]) {
     u16 prev_l1 = 0, prev_r1 = 0, prev_select = 0, prev_triangle = 0, prev_cross = 0, prev_square = 0;
     int stick_v_cooldown = 0;
     int stick_h_cooldown = 0;
+    int last_dl_done = 0;
 
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, sysutil_callback, NULL);
+    sysModuleLoad(SYSMODULE_NET);
     netInitialize();
     netCtlInit();
+    curl_global_init(CURL_GLOBAL_ALL);
     ioPadInit(7);
     audio_fx_init();
 
     if (rsx_ui_init(&fb) != 0) {
         audio_fx_shutdown();
         ioPadEnd();
+        curl_global_cleanup();
         netCtlTerm();
         netDeinitialize();
+        sysModuleUnload(SYSMODULE_NET);
         return -1;
     }
 
@@ -1090,12 +1394,13 @@ int main(int argc, const char *argv[]) {
         free(catalog);
         free(visible_indices);
         rsx_ui_shutdown(&fb);
+        curl_global_cleanup();
         return -2;
     }
 
     int total_items = seed_default_catalog(catalog, MAX_PS3_CATALOG);
 
-    /* Load large multi-megabyte cached JSON feed (supports 10,000+ games) from HDD0 */
+    /* Load embedded/cached JSON feed from HDD0 inside installed PKG */
     const char *cache_path = "/dev_hdd0/game/" APP_TITLE_ID "/USRDIR/repo_cache.json";
     struct stat cst;
     if (stat(cache_path, &cst) == 0 && cst.st_size > 0 && cst.st_size < 16 * 1024 * 1024) {
@@ -1118,7 +1423,7 @@ int main(int argc, const char *argv[]) {
     int selected = 0;
     int page = 0;
     u32 tick = 0;
-    char status_line[96] = "STICK/DPAD MOVE  L1/R1 SYSTEM  X LAUNCH  SQUARE PKG";
+    char status_line[96] = "READY: DPAD/STICK MOVE  L1/R1 TAB  X INSTALL/MOUNT  SQ BG DL";
     char resp_buf[256];
 
     while (app_running) {
@@ -1127,7 +1432,7 @@ int main(int argc, const char *argv[]) {
 
         int visible_count = 0;
         for (int i = 0; i < total_items; i++) {
-            if ((int)catalog[i].cat == active_tab) {
+            if (active_tab == 0 || (int)catalog[i].cat == (active_tab - 1)) {
                 visible_indices[visible_count++] = i;
             }
         }
@@ -1142,23 +1447,37 @@ int main(int argc, const char *argv[]) {
         if (stick_v_cooldown > 0) stick_v_cooldown--;
         if (stick_h_cooldown > 0) stick_h_cooldown--;
 
+        const bg_download_state_t *dl = get_bg_download_state();
+        if (dl->done && !last_dl_done) {
+            last_dl_done = 1;
+            if (dl->error_code == 0) {
+                snprintf(status_line, sizeof(status_line), "DONE & SENT TO WEBMAN INSTALLER: %s", dl->title);
+                audio_fx_play_tone(960.0f, 65);
+            } else {
+                snprintf(status_line, sizeof(status_line), "DL ERROR (%d) - PARTIAL SAVED FOR RESUME", dl->error_code);
+                audio_fx_play_tone(260.0f, 80);
+            }
+        } else if (dl->active) {
+            last_dl_done = 0;
+        }
+
         if (padinfo.status[0]) {
             ioPadGetData(0, &paddata);
             if (paddata.BTN_START) app_running = 0;
             if (paddata.BTN_L1 && !prev_l1) {
-                active_tab = (active_tab + 4) % 5;
+                active_tab = (active_tab + 5) % 6;
                 page = 0;
                 selected = 0;
-                audio_fx_play_tone(520.0f, 35);
+                audio_fx_play_tone(520.0f, 32);
             }
             if (paddata.BTN_R1 && !prev_r1) {
-                active_tab = (active_tab + 1) % 5;
+                active_tab = (active_tab + 1) % 6;
                 page = 0;
                 selected = 0;
-                audio_fx_play_tone(620.0f, 35);
+                audio_fx_play_tone(620.0f, 32);
             }
 
-            /* Smooth DualShock 3 Left Stick + D-Pad navigation with held repeat */
+            /* Smooth DualShock 3 Left Stick + D-Pad navigation */
             int stick_x = (int)paddata.ANA_L_H - 128;
             int stick_y = (int)paddata.ANA_L_V - 128;
             int move_left = paddata.BTN_LEFT || (stick_x < -48);
@@ -1171,7 +1490,7 @@ int main(int argc, const char *argv[]) {
                 else page = (page + 1) % total_pages;
                 selected = 0;
                 stick_h_cooldown = 10;
-                audio_fx_play_tone(move_left ? 480.0f : 560.0f, 22);
+                audio_fx_play_tone(move_left ? 480.0f : 560.0f, 20);
             } else if (!move_left && !move_right) {
                 stick_h_cooldown = 0;
             }
@@ -1192,12 +1511,16 @@ int main(int argc, const char *argv[]) {
                 }
                 page = 0;
                 selected = 0;
-                audio_fx_play_tone(700.0f, 40);
-                snprintf(status_line, sizeof(status_line), "SORTED BY: %s (%d ITEMS)", SORT_NAMES[sort_mode], total_items);
+                audio_fx_play_tone(700.0f, 38);
+                snprintf(status_line, sizeof(status_line), "SORTED: %s (%d ITEMS)", SORT_NAMES[sort_mode], total_items);
             }
+
             if (paddata.BTN_TRIANGLE && !prev_triangle) {
-                audio_fx_play_tone(780.0f, 45);
-                if (fetch_http_to_file_resume("192.168.1.50", 3000, "/repo_cache.json", cache_path, NULL) == 0) {
+                char sync_url[320];
+                resolve_sync_url(sync_url, sizeof(sync_url));
+                snprintf(status_line, sizeof(status_line), "SYNCING LIVE FEED...");
+                audio_fx_play_tone(780.0f, 40);
+                if (fetch_url_to_file_resume(sync_url, cache_path, NULL, NULL, NULL) == 0) {
                     struct stat st2;
                     if (stat(cache_path, &st2) == 0 && st2.st_size > 0 && st2.st_size < 16 * 1024 * 1024) {
                         FILE *fp2 = fopen(cache_path, "rb");
@@ -1213,35 +1536,56 @@ int main(int argc, const char *argv[]) {
                             fclose(fp2);
                         }
                     }
-                    snprintf(status_line, sizeof(status_line), "SYNCED %d ITEMS FROM SERVER", total_items);
+                    snprintf(status_line, sizeof(status_line), "SYNCED %d ITEMS VIA HTTPS/HTTP", total_items);
                 } else {
-                    snprintf(status_line, sizeof(status_line), "SYNC SERVER OFFLINE - USING CACHE (%d)", total_items);
+                    snprintf(status_line, sizeof(status_line), "OFFLINE/SYNC SKIPPED - USING LOCAL CACHE (%d)", total_items);
                 }
                 page = 0;
                 selected = 0;
             }
+
             if (paddata.BTN_CROSS && !prev_cross && page_items > 0) {
                 repo_entry_t *item = &catalog[visible_indices[page_start + selected]];
-                audio_fx_play_tone(880.0f, 60);
-                if (item->cat == CAT_GAMES || item->cat == CAT_CLASSICS) {
-                    char cmd[192];
-                    snprintf(cmd, sizeof(cmd), "/mount.ps3%s", item->path);
-                    webman_http_command("127.0.0.1", 80, cmd, resp_buf, sizeof(resp_buf));
-                    snprintf(status_line, sizeof(status_line), "MOUNTED & READY: %s", item->title);
-                } else if (item->cat == CAT_RETRO) {
-                    snprintf(status_line, sizeof(status_line), "LAUNCHING RETRO CORE: %s", item->title_id);
+                audio_fx_play_tone(880.0f, 55);
+                if (strncmp(item->download_url, "http://", 7) == 0 || strncmp(item->download_url, "https://", 8) == 0) {
+                    char pkg_name[64];
+                    snprintf(pkg_name, sizeof(pkg_name), "%s.pkg", item->title_id[0] ? item->title_id : "NEXUSPKG");
+                    int rc = start_bg_url_download(item->download_url, pkg_name, item->title);
+                    if (rc == 0) {
+                        snprintf(status_line, sizeof(status_line), "HTTPS DOWNLOADING -> /dev_hdd0/packages/%s", pkg_name);
+                    } else {
+                        snprintf(status_line, sizeof(status_line), "DOWNLOAD BUSY OR INVALID (%d)", rc);
+                    }
+                } else if (item->cat == CAT_RETRO && strncmp(item->path, "/dev_hdd0/", 10) == 0) {
+                    snprintf(status_line, sizeof(status_line), "LAUNCHING: %s", item->title_id);
                     launch_self_with_arg(item->path, NULL);
                 } else {
-                    start_bg_pkg_download("192.168.1.50", 8080, item->path, "pkg_dl.pkg", item->title);
-                    snprintf(status_line, sizeof(status_line), "INSTALLING: %s", item->title);
+                    char cmd[192];
+                    snprintf(cmd, sizeof(cmd), "/mount.ps3%s", item->path);
+                    if (webman_http_command("127.0.0.1", 80, cmd, resp_buf, sizeof(resp_buf)) == 0) {
+                        snprintf(status_line, sizeof(status_line), "WEBMAN MOUNT SENT: %s", item->title);
+                    } else {
+                        snprintf(status_line, sizeof(status_line), "WEBMAN NOT DETECTED ON 127.0.0.1:80");
+                    }
                 }
             }
+
             if (paddata.BTN_SQUARE && !prev_square && page_items > 0) {
                 repo_entry_t *item = &catalog[visible_indices[page_start + selected]];
                 audio_fx_play_tone(720.0f, 45);
-                start_bg_pkg_download("192.168.1.50", 8080, item->path, "pkg_dl.pkg", item->title);
-                snprintf(status_line, sizeof(status_line), "QUEUED BG DOWNLOAD: %s", item->title);
+                if (strncmp(item->download_url, "http://", 7) == 0 || strncmp(item->download_url, "https://", 8) == 0) {
+                    char pkg_name[64];
+                    snprintf(pkg_name, sizeof(pkg_name), "%s.pkg", item->title_id[0] ? item->title_id : "NEXUSPKG");
+                    if (start_bg_url_download(item->download_url, pkg_name, item->title) == 0) {
+                        snprintf(status_line, sizeof(status_line), "BG HTTPS DOWNLOAD: %s", item->title);
+                    } else {
+                        snprintf(status_line, sizeof(status_line), "WAIT FOR CURRENT DOWNLOAD TO FINISH");
+                    }
+                } else {
+                    snprintf(status_line, sizeof(status_line), "LOCAL/NETSRV ITEM - PRESS X TO MOUNT VIA WEBMAN");
+                }
             }
+
             prev_l1 = paddata.BTN_L1;
             prev_r1 = paddata.BTN_R1;
             prev_select = paddata.BTN_SELECT;
@@ -1252,48 +1596,105 @@ int main(int argc, const char *argv[]) {
 
         rsx_ui_clear_wave(&fb, tick++);
 
-        /* Top Bar */
-        rsx_ui_fill_rect(&fb, 48, 28, SCREEN_W - 96, 62, 0xFF111827);
-        rsx_ui_draw_border(&fb, 48, 28, SCREEN_W - 96, 62, ACCENT_COLOR);
-        rsx_ui_draw_text(&fb, 72, 46, "CELLXMB STUDIO", 0xFFFFFFFF, 3);
+        /* NEXUS Header Bar */
+        rsx_ui_fill_rect(&fb, 48, 24, SCREEN_W - 96, 62, 0xFF0B1324);
+        rsx_ui_fill_rect(&fb, 48, 24, 10, 62, 0xFF22D3EE);
+        rsx_ui_draw_border(&fb, 48, 24, SCREEN_W - 96, 62, ACCENT_COLOR);
+        rsx_ui_draw_text(&fb, 74, 42, "NEXUS PS3", 0xFFFFFFFF, 3);
+        rsx_ui_draw_text(&fb, 260, 50, "V" APP_VERSION "  NATIVE STORE", 0xFF38BDF8, 2);
+
         char top_meta[64];
         snprintf(top_meta, sizeof(top_meta), "P%d/%d  %s  %d ITEMS", page + 1, total_pages, SORT_NAMES[sort_mode], visible_count);
-        rsx_ui_draw_text(&fb, SCREEN_W - 470, 52, top_meta, 0xFF94A3B8, 2);
+        rsx_ui_draw_text(&fb, SCREEN_W - 490, 48, top_meta, 0xFFCBD5E1, 2);
 
-        /* 5-Tab Bar */
-        for (int t = 0; t < 5; t++) {
-            int tx = 48 + t * 238;
+        /* 6 System Tabs */
+        for (int t = 0; t < 6; t++) {
+            int tx = 48 + t * 199;
             u32 tbg = (t == active_tab) ? ACCENT_COLOR : 0xFF0F172A;
-            rsx_ui_fill_rect(&fb, tx, 106, 224, 40, tbg);
-            rsx_ui_draw_border(&fb, tx, 106, 224, 40, 0xFF1E293B);
-            rsx_ui_draw_text(&fb, tx + 24, 118, TAB_NAMES[t], 0xFFFFFFFF, 2);
+            u32 tbr = (t == active_tab) ? 0xFF22D3EE : 0xFF1E293B;
+            rsx_ui_fill_rect(&fb, tx, 100, 189, 38, tbg);
+            rsx_ui_draw_border(&fb, tx, 100, 189, 38, tbr);
+            rsx_ui_draw_text(&fb, tx + 22, 112, TAB_NAMES[t], 0xFFFFFFFF, 2);
         }
 
-        /* Paginated Cover Art Cards */
+        /* Left Column: Catalog List (x=48..778) */
         for (int row = 0; row < page_items; row++) {
             repo_entry_t *it = &catalog[visible_indices[page_start + row]];
-            int cy = 172 + row * 88;
-            u32 bg = (row == selected) ? 0xFF162033 : 0xFF0F172A;
-            u32 br = (row == selected) ? ACCENT_COLOR : 0xFF1E293B;
-            rsx_ui_fill_rect(&fb, 48, cy, SCREEN_W - 96, 74, bg);
-            rsx_ui_draw_border(&fb, 48, cy, SCREEN_W - 96, 74, br);
-            rsx_ui_draw_cover_card(&fb, 56, cy + 6, 126, 62, it->cover_accent, it->format);
-            rsx_ui_draw_text(&fb, 198, cy + 14, it->title, 0xFFFFFFFF, 2);
+            int cy = 154 + row * 74;
+            int is_sel = (row == selected);
+            u32 bg = is_sel ? 0xFF162440 : 0xFF0B1324;
+            u32 br = is_sel ? 0xFF22D3EE : 0xFF1E293B;
+            rsx_ui_fill_rect(&fb, 48, cy, 730, 64, bg);
+            rsx_ui_draw_border(&fb, 48, cy, 730, 64, br);
+            rsx_ui_draw_cover_card(&fb, 56, cy + 6, 106, 52, it->cover_accent, it->format);
+
+            char title_clip[32];
+            clip_copy(title_clip, sizeof(title_clip), it->title);
+            rsx_ui_draw_text(&fb, 176, cy + 11, title_clip, 0xFFFFFFFF, 2);
+
+            int is_live = (strncmp(it->download_url, "http", 4) == 0);
             char meta[64];
-            snprintf(meta, sizeof(meta), "%s  %s  %s  %dMB", it->title_id, it->region, it->format, it->size_mb);
-            rsx_ui_draw_text(&fb, 198, cy + 44, meta, 0xFF94A3B8, 2);
+            snprintf(meta, sizeof(meta), "%s  %s  %dMB  [%s]",
+                it->title_id, it->region, it->size_mb, is_live ? "LIVE PKG" : "NET/HDD");
+            rsx_ui_draw_text(&fb, 176, cy + 38, meta, is_live ? 0xFF34D399 : 0xFF94A3B8, 2);
         }
 
-        /* Background Download Progress + Footer Status */
-        const bg_download_state_t *dl = get_bg_download_state();
+        /* Right Column: Selected Title Details Card (x=796..1232) */
+        rsx_ui_fill_rect(&fb, 796, 154, 436, 434, 0xFF0B1324);
+        rsx_ui_draw_border(&fb, 796, 154, 436, 434, ACCENT_COLOR);
+        if (page_items > 0) {
+            repo_entry_t *sel = &catalog[visible_indices[page_start + selected]];
+            int sel_live = (strncmp(sel->download_url, "http", 4) == 0);
+
+            rsx_ui_draw_cover_card(&fb, 814, 170, 400, 92, sel->cover_accent, sel_live ? "DIRECT HTTPS PKG" : "WEBMAN / HDD0");
+
+            char d_title[28];
+            clip_copy(d_title, sizeof(d_title), sel->title);
+            rsx_ui_draw_text(&fb, 814, 278, d_title, 0xFFFFFFFF, 2);
+
+            char l_id[40], l_reg[40], l_sz[40], l_src[40];
+            snprintf(l_id, sizeof(l_id), "TITLE ID: %s", sel->title_id);
+            snprintf(l_reg, sizeof(l_reg), "REGION:   %s  (%s)", sel->region, sel->format);
+            snprintf(l_sz, sizeof(l_sz), "SIZE:     %d MB", sel->size_mb);
+            snprintf(l_src, sizeof(l_src), "SOURCE:   %s", sel_live ? "HTTPS DIRECT" : "PS3NETSRV/HDD");
+
+            rsx_ui_draw_text(&fb, 814, 312, l_id, 0xFF94A3B8, 2);
+            rsx_ui_draw_text(&fb, 814, 336, l_reg, 0xFF94A3B8, 2);
+            rsx_ui_draw_text(&fb, 814, 360, l_sz, 0xFF94A3B8, 2);
+            rsx_ui_draw_text(&fb, 814, 384, l_src, sel_live ? 0xFF34D399 : 0xFFFBBF24, 2);
+
+            char l_path[32];
+            clip_copy(l_path, sizeof(l_path), sel_live ? sel->download_url : sel->path);
+            rsx_ui_draw_text(&fb, 814, 416, l_path, 0xFF38BDF8, 2);
+        } else {
+            rsx_ui_draw_text(&fb, 830, 260, "NO ITEMS IN TAB", 0xFF94A3B8, 2);
+        }
+
+        rsx_ui_fill_rect(&fb, 814, 456, 400, 2, 0xFF1E293B);
+        rsx_ui_draw_text(&fb, 814, 472, "[X]  INSTALL / MOUNT", 0xFFFFFFFF, 2);
+        rsx_ui_draw_text(&fb, 814, 496, "[SQ] BG HTTPS DOWNLOAD", 0xFFCBD5E1, 2);
+        rsx_ui_draw_text(&fb, 814, 520, "[TR] SYNC LIVE REPO", 0xFFCBD5E1, 2);
+        rsx_ui_draw_text(&fb, 814, 544, "[SEL] SORT  [L1/R1] TAB", 0xFFCBD5E1, 2);
+
+        /* Background Download Progress Bar */
         if (dl->active) {
-            rsx_ui_fill_rect(&fb, 48, SCREEN_H - 110, SCREEN_W - 96, 26, 0xFF0F172A);
+            rsx_ui_fill_rect(&fb, 48, SCREEN_H - 114, SCREEN_W - 96, 30, 0xFF0F172A);
             int bar_w = ((SCREEN_W - 96) * dl->progress) / 100;
-            rsx_ui_fill_rect(&fb, 48, SCREEN_H - 110, bar_w, 26, ACCENT_COLOR);
+            if (bar_w > 0) {
+                rsx_ui_fill_rect(&fb, 48, SCREEN_H - 114, bar_w, 30, ACCENT_COLOR);
+            }
+            rsx_ui_draw_border(&fb, 48, SCREEN_H - 114, SCREEN_W - 96, 30, 0xFF22D3EE);
+            char dl_txt[80];
+            u32 done_mb = (u32)(dl->bytes_done / (1024ULL * 1024ULL));
+            u32 tot_mb = (u32)(dl->bytes_total / (1024ULL * 1024ULL));
+            snprintf(dl_txt, sizeof(dl_txt), "DL %d%% (%u/%u MB) - %s", dl->progress, done_mb, tot_mb, dl->title);
+            rsx_ui_draw_text(&fb, 64, SCREEN_H - 106, dl_txt, 0xFFFFFFFF, 2);
         }
 
-        rsx_ui_fill_rect(&fb, 48, SCREEN_H - 72, SCREEN_W - 96, 44, 0xFF111827);
-        rsx_ui_draw_text(&fb, 72, SCREEN_H - 56, status_line, 0xFF38BDF8, 2);
+        /* Footer Status Bar */
+        rsx_ui_fill_rect(&fb, 48, SCREEN_H - 72, SCREEN_W - 96, 44, 0xFF0B1324);
+        rsx_ui_draw_border(&fb, 48, SCREEN_H - 72, SCREEN_W - 96, 44, 0xFF1E293B);
+        rsx_ui_draw_text(&fb, 68, SCREEN_H - 56, status_line, 0xFF38BDF8, 2);
 
         rsx_ui_flip(&fb);
         usleep(16666);
@@ -1304,33 +1705,56 @@ int main(int argc, const char *argv[]) {
     rsx_ui_shutdown(&fb);
     audio_fx_shutdown();
     ioPadEnd();
+    curl_global_cleanup();
     netCtlTerm();
     netDeinitialize();
+    sysModuleUnload(SYSMODULE_NET);
     return 0;
 }
 `;
 
   const repoExampleJson = JSON.stringify(
     {
-      repoName: `${safeAppName} Custom Catalog`,
-      schemaVersion: '1.0',
+      repoName: `${safeAppName} Live Feed`,
+      schemaVersion: '1.1',
       items: [
         {
-          id: 'open-tyrian-ps3',
-          title: 'OpenTyrian PS3 Port',
-          titleAr: 'بورت OpenTyrian الكلاسيكي',
-          titleId: 'TYRN00001',
-          category: 'homebrew-games',
-          systemLabel: 'PS3 Homebrew',
+          id: 'apollo-save-tool',
+          title: 'Apollo Save Tool PS3',
+          titleAr: 'أداة Apollo لإدارة وتوقيع التخزينات',
+          titleId: 'NP0APOLLO',
+          category: 'apps',
+          systemLabel: 'PS3 Utility',
           region: 'ALL',
-          formats: ['PKG', 'ISO'],
+          formats: ['PKG'],
           firmware: 'CFW & HEN',
-          sizeMb: 28,
-          version: '02.01',
+          sizeMb: 14,
+          version: '02.00',
+          streamable: false,
+          coverAccent: '#2563EB',
+          path: '/packages/apollo-ps3.pkg',
+          downloadUrl: 'https://github.com/bucanero/apollo-ps3/releases/latest/download/apollo-ps3.pkg',
+          summaryAr: 'إدارة ملفات الحفظ وتحديثها مباشرة من PS3 عبر HTTPS.',
+          sourceNote: 'GitHub Releases (Bucanero)',
+        },
+        {
+          id: 'retroarch-ps3',
+          title: 'RetroArch CE All Systems',
+          titleAr: 'محاكي RetroArch الشامل للأجهزة الكلاسيكية',
+          titleId: 'RARCH0001',
+          category: 'retro',
+          systemLabel: 'Multi-System',
+          region: 'ALL',
+          formats: ['PKG'],
+          firmware: 'CFW & HEN',
+          sizeMb: 195,
+          version: '01.19',
           streamable: true,
-          path: '/net0/PS3ISO/OpenTyrian.iso',
-          summaryAr: 'لعبة تصويب فضائية مفتوحة المصدر تعمل بسلاسة على CFW و HEN.',
-          sourceNote: 'Open Source Homebrew',
+          coverAccent: '#10B981',
+          path: '/packages/RetroArch.pkg',
+          downloadUrl: 'https://buildbot.libretro.com/stable/1.19.1/playstation/ps3/RetroArch.PS3.DEX.CEX.pkg',
+          summaryAr: 'حزمة محاكيات كاملة تعمل مباشرة على PS3 بدون حاسوب.',
+          sourceNote: 'Libretro Official Buildbot',
         },
       ],
     },
@@ -1342,7 +1766,7 @@ int main(int argc, const char *argv[]) {
 set -euo pipefail
 
 echo "[1/3] Running PSL1GHT toolchain inside Docker (bucanero/ps3toolchain:latest)..."
-docker run --rm -v "$(pwd):/work" -w /work bucanero/ps3toolchain:latest bash -c "make clean && make pkg"
+docker run --rm -v "$(pwd):/work" -w /work bucanero/ps3toolchain:latest bash -c "export PORTLIBS=\\\${PORTLIBS:-\\\${PS3DEV}/portlibs/ppu} && make clean && make pkg"
 
 echo "[2/3] Verifying generated .pkg & computing SHA-1..."
 ls -lh *.pkg
@@ -1353,7 +1777,7 @@ echo "[3/3] Ready! Copy *.pkg to USB:/packages/ and install via PS3 Package Mana
 
   const readmeMd = `# ${safeAppName} (${safeTitleId})
 
-مستودع PS3 Homebrew متكامل مع **بناء تلقائي ينتج ملف \`.pkg\`** عبر **GitHub Actions** أو **Docker**، متوافق مع **CFW** و **PS3HEN**.
+تطبيق PS3 Homebrew أصلي بواجهة **NEXUS RSX 720p** وتحميل مباشر لحزم \`.pkg\` عبر **HTTPS / libcurl + PolarSSL** مع استئناف التحميل التلقائي (\`.part\`) بدون الحاجة لحاسوب.
 
 ## البناء التلقائي عبر GitHub Actions
 1. ارفع هذا المجلد كاملاً إلى مستودع GitHub جديد (يتضمن \`pkg/PARAM.SFO\` و \`pkg/ICON0.PNG\` و \`pkg/USRDIR/repo_cache.json\`).
@@ -1372,7 +1796,7 @@ chmod +x auto-build-pkg.sh
       path: '.github/workflows/build-pkg.yml',
       language: 'yaml',
       content: workflowYml,
-      descriptionAr: 'بناء تلقائي في GitHub Actions ينتج ملف .pkg وينشره في Releases تلقائياً عند كل رفع.',
+      descriptionAr: 'بناء تلقائي في GitHub Actions مع PORTLIBS (libcurl + PolarSSL) ينتج ملف .pkg وينشره في Releases تلقائياً.',
     },
     {
       path: 'auto-build-pkg.sh',
@@ -1384,19 +1808,19 @@ chmod +x auto-build-pkg.sh
       path: 'Makefile',
       language: 'makefile',
       content: makefile,
-      descriptionAr: 'ملف تجميع PSL1GHT وتضمين pkg/USRDIR/ (قائمة الألعاب والصور) تلقائياً داخل ملف .pkg.',
+      descriptionAr: 'ملف تجميع PSL1GHT (-std=gnu99) مع ربط -lcurl -lpolarssl -lz وتضمين pkg/USRDIR/ تلقائياً.',
     },
     {
       path: 'source/main.c',
       language: 'c',
       content: mainC,
-      descriptionAr: 'نقطة الدخول الرئيسية: واجهة 5 تبويبات ديناميكية + DualShock 3 + شريط تحميل بالخلفية.',
+      descriptionAr: 'نقطة الدخول NEXUS: 6 تبويبات + بطاقة تفاصيل يمين الشاشة + تحميل HTTPS مباشر وتثبيت عبر webMAN.',
     },
     {
       path: 'source/ui_rsx.c',
       language: 'c',
       content: uiRsxC,
-      descriptionAr: 'محرك واجهة RSX/GCM الحقيقي مع خلفية XMB الموجية المتحركة ورسم القوائم والنصوص.',
+      descriptionAr: 'محرك واجهة NEXUS RSX 720p مع موجتين متحركتين وخط ASCII 5x7 كامل (الأقواس والرموز).',
     },
     {
       path: 'include/ui_rsx.h',
@@ -1408,13 +1832,13 @@ chmod +x auto-build-pkg.sh
       path: 'source/net_client.c',
       language: 'c',
       content: netClientC,
-      descriptionAr: 'عميل sys_net: خيط تحميل بالخلفية، استئناف HTTP Range، فحص SHA-1، وأوامر webMAN.',
+      descriptionAr: 'عميل HTTPS/HTTP بـ libcurl + PolarSSL: متابعة 301/302، استئناف .part، فحص SHA-1، ومحلل JSON مع downloadUrl.',
     },
     {
       path: 'include/net_client.h',
       language: 'h',
       content: netClientH,
-      descriptionAr: 'ترويسة عميل الشبكة وتحليل قوائم المستودعات وحالة التحميل.',
+      descriptionAr: 'ترويسة عميل الشبكة وتحليل قوائم المستودعات وحقل download_url وحالة التحميل.',
     },
     {
       path: 'source/audio_fx.c',

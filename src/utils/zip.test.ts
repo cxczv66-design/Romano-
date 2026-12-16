@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildZipArchive, crc32 } from './zip';
+import { buildZipArchive, crc32, parseZipArchive } from './zip';
 
 test('crc32 matches standard IEEE 802.3 vector for "123456789"', () => {
   const data = new TextEncoder().encode('123456789');
   assert.equal(crc32(data), 0xcbf43926);
 });
 
-test('buildZipArchive generates valid local headers, central directory, and EOCD', () => {
+test('buildZipArchive generates valid local headers, central directory, and EOCD', async () => {
   const zip = buildZipArchive([
     { path: 'README.md', data: '# Hello PS3\n' },
     { path: '.github/workflows/build-pkg.yml', data: 'name: Build\n' },
@@ -28,4 +28,12 @@ test('buildZipArchive generates valid local headers, central directory, and EOCD
 
   // Total entries = 2
   assert.equal(zip[eocdOffset + 10], 2);
+
+  // Round-trip parseZipArchive
+  const parsed = await parseZipArchive(zip);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].path, 'README.md');
+  assert.equal(parsed[0].text, '# Hello PS3\n');
+  assert.equal(parsed[1].path, '.github/workflows/build-pkg.yml');
+  assert.equal(parsed[1].text, 'name: Build\n');
 });

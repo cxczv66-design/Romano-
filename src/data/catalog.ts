@@ -74,14 +74,6 @@ export const INITIAL_REPOS: RepoSource[] = [
     itemCount: 3,
     kind: 'builtin',
   },
-  {
-    id: 'builtin-scale-10k',
-    name: 'فهرس التوسعة الشامل للأنظمة والألعاب (ps3netsrv · 10,000 سجل)',
-    url: 'builtin://cellxmb/scale-archive-10k',
-    enabled: true,
-    itemCount: 10000,
-    kind: 'builtin',
-  },
 ];
 
 export const INITIAL_CATALOG: CatalogItem[] = [

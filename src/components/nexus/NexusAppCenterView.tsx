@@ -16,10 +16,8 @@ import {
   type MegaAppToolEntry,
 } from '../../data/megaLibraries';
 import {
-  NEXUS_APPS_MOCK,
   NEXUS_EMULATORS_ZONE,
   NEXUS_SYSTEM_TOOLS_LIST,
-  type NexusAppMock,
   type NexusSectionId,
 } from '../../data/nexusMockData';
 import type { CatalogItem, PackageFormat } from '../../types/ps3';
@@ -36,7 +34,7 @@ interface NexusAppCenterViewProps {
   megaSyncLoading?: boolean;
 }
 
-const APP_TABS = ['All Apps', 'Emulators', 'Tools', 'Multimedia', 'Utilities', 'Tools & Versions', 'PS3 Apps'] as const;
+const APP_TABS = ['All Tools & Apps', 'Emulators', 'Tools', 'Multimedia', 'Utilities', 'GitHub Live Releases'] as const;
 
 export function NexusAppCenterView({
   projectApps,
@@ -48,61 +46,27 @@ export function NexusAppCenterView({
   onSyncMegaGithub,
   megaSyncLoading = false,
 }: NexusAppCenterViewProps) {
-  const [activeTab, setActiveTab] = useState<(typeof APP_TABS)[number]>('All Apps');
+  const [activeTab, setActiveTab] = useState<(typeof APP_TABS)[number]>('All Tools & Apps');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<'popularity' | 'name' | 'size'>('popularity');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
-  const [selectedApp, setSelectedApp] = useState<NexusAppMock>(NEXUS_APPS_MOCK[0]);
-  const [selectedMegaVersions, setSelectedMegaVersions] = useState<Record<string, string>>({});
+  const [selectedToolId, setSelectedToolId] = useState<string>(MEGA_APPS_AND_TOOLS_LIBRARY[0].id);
+  const [selectedVersions, setSelectedVersions] = useState<Record<string, string>>({});
   const [installedIds, setInstalledIds] = useState<Record<string, boolean>>({});
   const [appStatusMsg, setAppStatusMsg] = useState<string | null>(null);
 
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
-  const toCatalogItem = (app: NexusAppMock, chosenVersion = '01.00'): CatalogItem => ({
-    id: app.id,
-    title: chosenVersion !== '01.00' ? `${app.name} (${chosenVersion})` : app.name,
-    titleAr: app.name,
-    titleId: app.name.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 9).padEnd(9, '0'),
-    category: app.category === 'Emulators' ? 'retro' : 'apps',
-    systemLabel: app.category,
-    region: 'ALL',
-    formats: ['PKG'],
-    firmware: 'CFW & HEN',
-    sizeMb: app.sizeMb,
-    version: chosenVersion,
-    streamable: app.category === 'Emulators',
-    coverAccent: '#00a8ff',
-    summaryAr: app.description,
-    sourceNote: `/packages/${app.name.replace(/\s+/g, '_')}_${chosenVersion.replace(/\s+/g, '')}.pkg`,
-    arcadeGameId: 'breaker',
-    defaultMods: [],
-  });
-
-  const filteredApps = useMemo(() => {
+  const filteredTools = useMemo<MegaAppToolEntry[]>(() => {
     const q = search.trim().toLowerCase();
-    const list = NEXUS_APPS_MOCK.filter((app) => {
+    const list = MEGA_APPS_AND_TOOLS_LIBRARY.filter((tool) => {
       if (
-        activeTab !== 'All Apps' &&
-        activeTab !== 'PS3 Apps' &&
-        activeTab !== 'Tools & Versions' &&
-        app.category !== activeTab
+        activeTab !== 'All Tools & Apps' &&
+        activeTab !== 'GitHub Live Releases' &&
+        tool.category !== activeTab
       ) {
         return false;
       }
-      if (q && !app.name.toLowerCase().includes(q) && !app.description.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
-    if (sortBy === 'name') return [...list].sort((a, b) => a.name.localeCompare(b.name));
-    if (sortBy === 'size') return [...list].sort((a, b) => b.sizeMb - a.sizeMb);
-    return list;
-  }, [activeTab, search, sortBy]);
-
-  const filteredMegaTools = useMemo<MegaAppToolEntry[]>(() => {
-    const q = search.trim().toLowerCase();
-    const list = MEGA_APPS_AND_TOOLS_LIBRARY.filter((tool) => {
       if (!q) return true;
       return (
         tool.name.toLowerCase().includes(q) ||
@@ -114,22 +78,75 @@ export function NexusAppCenterView({
     if (sortBy === 'name') return [...list].sort((a, b) => a.name.localeCompare(b.name));
     if (sortBy === 'size') return [...list].sort((a, b) => b.sizeMb - a.sizeMb);
     return list;
-  }, [search, sortBy]);
+  }, [activeTab, search, sortBy]);
 
-  const handleInstallApp = (app: NexusAppMock, chosenVersion?: string) => {
-    setInstalledIds((prev) => ({ ...prev, [app.id]: true }));
-    onQueueDownload(toCatalogItem(app, chosenVersion), 'PKG');
+  const selectedTool =
+    MEGA_APPS_AND_TOOLS_LIBRARY.find((t) => t.id === selectedToolId) ??
+    filteredTools[0] ??
+    MEGA_APPS_AND_TOOLS_LIBRARY[0];
+  const activeVersion = selectedVersions[selectedTool.id] ?? selectedTool.versions[0];
+
+  const matchingGithubRelease = (repoSlug: string): CatalogItem | undefined =>
+    projectApps.find((it) => (it.sourceNote || '').includes(repoSlug) || (it.downloadUrl || '').includes(repoSlug));
+
+  const toCatalogItem = (tool: MegaAppToolEntry, chosenVersion: string): CatalogItem => {
+    const liveMatch = matchingGithubRelease(tool.repoSlug);
+    return {
+      id: tool.id,
+      title: `${tool.name} (${chosenVersion})`,
+      titleAr: tool.name,
+      titleId: tool.name.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 9).padEnd(9, '0'),
+      category: tool.category === 'Emulators' ? 'retro' : 'apps',
+      systemLabel: `${tool.category} · ${tool.repoSlug}`,
+      region: 'ALL',
+      formats: ['PKG'],
+      firmware: 'CFW & HEN',
+      sizeMb: liveMatch?.sizeMb || tool.sizeMb,
+      version: chosenVersion,
+      streamable: tool.category === 'Emulators',
+      coverAccent: '#00a8ff',
+      summaryAr: `${tool.description} (${tool.repoSlug})`,
+      sourceNote: liveMatch?.downloadUrl || `https://github.com/${tool.repoSlug}/releases`,
+      downloadUrl: liveMatch?.downloadUrl,
+      arcadeGameId: 'breaker',
+      defaultMods: [],
+    };
+  };
+
+  const handleInstallTool = (tool: MegaAppToolEntry, chosenVersion?: string) => {
+    const ver = chosenVersion ?? selectedVersions[tool.id] ?? tool.versions[0];
+    setInstalledIds((prev) => ({ ...prev, [`${tool.id}-${ver}`]: true }));
+    const item = toCatalogItem(tool, ver);
+    onQueueDownload(item, 'PKG');
     setAppStatusMsg(
-      `Building & installing ${app.name}${chosenVersion ? ` ${chosenVersion}` : ''} (.PKG) to Download Manager!`
+      item.downloadUrl
+        ? `Streaming official GitHub release for ${tool.name} (${ver}) via Resumable Download Engine!`
+        : `Building & packaging ${tool.name} (${ver}) (.PKG) into Download Manager!`
     );
   };
 
-  const handleRunApp = (app: NexusAppMock) => {
-    if (app.targetSection) {
-      onNavigateSection(app.targetSection);
+  const handleRunTool = (tool: MegaAppToolEntry) => {
+    if (tool.id.includes('filemgr') || tool.id.includes('multiman') || tool.id.includes('irisman')) {
+      onNavigateSection('files');
       return;
     }
-    onMountInstantPlay(toCatalogItem(app), 'PKG');
+    if (tool.id.includes('webman') || tool.id.includes('evilnat') || tool.id.includes('ps3hen')) {
+      onNavigateSection('system');
+      return;
+    }
+    if (tool.id.includes('apollo')) {
+      onNavigateSection('saves');
+      return;
+    }
+    if (tool.id.includes('artemis')) {
+      onNavigateSection('mods');
+      return;
+    }
+    if (tool.id.includes('pkgi')) {
+      onNavigateSection('pkg');
+      return;
+    }
+    onMountInstantPlay(toCatalogItem(tool, selectedVersions[tool.id] ?? tool.versions[0]), 'PKG');
   };
 
   const handleSyncGithub = async () => {
@@ -138,14 +155,25 @@ export function NexusAppCenterView({
     const res = await onSyncMegaGithub();
     setAppStatusMsg(res.message);
     if (res.ok && res.count > 0) {
-      setActiveTab('PS3 Apps');
+      setActiveTab('GitHub Live Releases');
     }
   };
+
+  const filteredLiveReleases = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return projectApps.filter((item) => {
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.titleId.toLowerCase().includes(q) ||
+        item.summaryAr.toLowerCase().includes(q)
+      );
+    });
+  }, [projectApps, search]);
 
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-        {/* MAIN APP CENTER AREA */}
         <div className="space-y-2.5 xl:col-span-9">
           {/* Top Tabs */}
           <div className="nexus-panel flex flex-wrap items-center gap-1.5 rounded-xl p-1.5">
@@ -162,8 +190,13 @@ export function NexusAppCenterView({
                       : 'text-slate-200 hover:bg-cyan-500/15 hover:text-white'
                   }`}
                 >
-                  {tab === 'All Apps' && <Star className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />}
+                  {tab === 'All Tools & Apps' && <Star className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />}
                   <span>{tab}</span>
+                  {tab === 'GitHub Live Releases' && (
+                    <span className="rounded-full bg-cyan-500/25 px-1.5 text-[10px] font-mono-tabular text-cyan-200">
+                      {projectApps.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -189,7 +222,7 @@ export function NexusAppCenterView({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search for an app, tool, or version..."
+                placeholder="Search PS3 apps, emulators, tools, or GitHub repos..."
                 className="w-full rounded-lg border border-cyan-500/35 bg-[#030b1f] py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-400 focus:border-cyan-400 focus:outline-none"
               />
             </div>
@@ -226,26 +259,48 @@ export function NexusAppCenterView({
             </div>
           )}
 
-          {/* Tools & All Versions Mega Library OR PS3 Live/Project Apps OR Exact 5x3 App Center Grid */}
-          {activeTab === 'Tools & Versions' ? (
+          {activeTab === 'GitHub Live Releases' ? (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
-              {filteredMegaTools.map((tool) => {
-                const chosenVer = selectedMegaVersions[tool.id] ?? tool.versions[0];
-                const isSel = selectedApp.id === tool.id;
+              {filteredLiveReleases.map((item) => (
+                <div key={item.id} className="nexus-card rounded-xl p-3 flex flex-col justify-between gap-2">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sm text-white truncate">{item.title}</span>
+                      <span className="font-mono-tabular text-[10px] text-cyan-300 shrink-0">{item.titleId}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-300 line-clamp-2">{item.summaryAr}</p>
+                    {item.downloadUrl && (
+                      <div className="mt-1 truncate font-mono-tabular text-[10px] text-emerald-300">
+                        Direct Asset Ready
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between pt-2 border-t border-cyan-500/20">
+                    <span className="text-[11px] font-mono-tabular text-slate-300">
+                      {item.sizeMb} MB · v{item.version}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onQueueDownload(item, item.formats[0] ?? 'PKG')}
+                      className="nexus-btn-blue rounded-md px-3 py-1 text-[11px] font-bold text-white"
+                    >
+                      + Download {item.formats[0] ?? 'PKG'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : viewMode === 'grid' ? (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
+              {filteredTools.map((tool) => {
+                const chosenVer = selectedVersions[tool.id] ?? tool.versions[0];
+                const isSel = selectedTool.id === tool.id;
                 const isInst = installedIds[`${tool.id}-${chosenVer}`];
-                const toolAsMock: NexusAppMock = {
-                  id: tool.id,
-                  name: `${tool.name} (${chosenVer})`,
-                  category: tool.category,
-                  rating: tool.rating,
-                  sizeMb: tool.sizeMb,
-                  iconKey: tool.iconKey,
-                  description: `${tool.description} [GitHub: ${tool.repoSlug}]`,
-                };
+                const liveAsset = matchingGithubRelease(tool.repoSlug);
                 return (
                   <div
                     key={tool.id}
-                    onClick={() => setSelectedApp(toolAsMock)}
+                    onClick={() => setSelectedToolId(tool.id)}
                     className={`nexus-card cursor-pointer rounded-xl p-3 flex flex-col justify-between gap-2 ${
                       isSel ? 'nexus-card-selected ring-2 ring-cyan-400/70' : ''
                     }`}
@@ -260,7 +315,7 @@ export function NexusAppCenterView({
                         <div className="mt-0.5 flex items-center gap-2 text-[10px] text-slate-300">
                           <span className="text-amber-300 font-bold">★ {tool.rating}</span>
                           <span>{tool.category}</span>
-                          <span className="font-mono-tabular">{tool.sizeMb} MB</span>
+                          <span className="font-mono-tabular">{liveAsset ? `${liveAsset.sizeMb} MB` : `${tool.sizeMb} MB`}</span>
                         </div>
                       </div>
                     </div>
@@ -272,7 +327,7 @@ export function NexusAppCenterView({
                         value={chosenVer}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) =>
-                          setSelectedMegaVersions((prev) => ({ ...prev, [tool.id]: e.target.value }))
+                          setSelectedVersions((prev) => ({ ...prev, [tool.id]: e.target.value }))
                         }
                         className="flex-1 min-w-0 rounded border border-cyan-500/40 bg-[#030b1f] px-2 py-1 text-[10px] font-mono-tabular text-white focus:outline-none"
                       >
@@ -286,94 +341,14 @@ export function NexusAppCenterView({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedApp(toolAsMock);
-                          setInstalledIds((prev) => ({ ...prev, [`${tool.id}-${chosenVer}`]: true }));
-                          handleInstallApp(toolAsMock, chosenVer);
+                          setSelectedToolId(tool.id);
+                          handleInstallTool(tool, chosenVer);
                         }}
                         className={`rounded-md px-2.5 py-1 text-[10px] font-bold text-white shrink-0 ${
                           isInst ? 'nexus-btn-green' : 'nexus-btn-blue'
                         }`}
                       >
-                        {isInst ? '✓ Ready' : '+ Install'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : activeTab === 'PS3 Apps' ? (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
-              {projectApps
-                .filter((item) => {
-                  const q = search.trim().toLowerCase();
-                  if (!q) return true;
-                  return (
-                    item.title.toLowerCase().includes(q) ||
-                    item.titleId.toLowerCase().includes(q) ||
-                    item.summaryAr.toLowerCase().includes(q)
-                  );
-                })
-                .map((item) => (
-                  <div key={item.id} className="nexus-card rounded-xl p-3 flex flex-col justify-between gap-2">
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-sm text-white truncate">{item.title}</span>
-                        <span className="font-mono-tabular text-[10px] text-cyan-300">{item.titleId}</span>
-                      </div>
-                      <p className="mt-1 text-xs text-slate-300 line-clamp-2">{item.summaryAr}</p>
-                    </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-cyan-500/20">
-                      <span className="text-[11px] font-mono-tabular text-slate-300">
-                        {item.sizeMb} MB · v{item.version}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onQueueDownload(item, item.formats[0] ?? 'PKG')}
-                        className="nexus-btn-blue rounded-md px-3 py-1 text-[11px] font-bold text-white"
-                      >
-                        + Install PKG
-                      </button>
-                    </div>
-                  </div>
-                ))}
-            </div>
-          ) : viewMode === 'grid' ? (
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
-              {filteredApps.map((app) => {
-                const isSel = selectedApp.id === app.id;
-                const isInst = installedIds[app.id];
-                return (
-                  <div
-                    key={app.id}
-                    onClick={() => setSelectedApp(app)}
-                    className={`nexus-card cursor-pointer rounded-xl p-2 flex flex-col justify-between ${
-                      isSel ? 'nexus-card-selected ring-2 ring-cyan-400/70' : ''
-                    }`}
-                  >
-                    <div className="text-center text-xs font-bold text-white truncate mb-1">
-                      {app.name}
-                    </div>
-                    <div className="flex h-16 items-center justify-center rounded-lg bg-[#020817]/75 border border-cyan-500/20">
-                      <NexusAppIcon iconKey={app.iconKey} />
-                    </div>
-                    <div className="mt-2 flex items-center justify-between gap-1 text-[10px]">
-                      <span className="inline-flex items-center gap-0.5 font-bold text-amber-300 font-mono-tabular">
-                        <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                        {app.rating}
-                      </span>
-                      <span className="text-slate-300 font-mono-tabular">{app.sizeMb} MB</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedApp(app);
-                          handleInstallApp(app);
-                        }}
-                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold text-white ${
-                          isInst ? 'nexus-btn-green' : 'nexus-btn-blue'
-                        }`}
-                      >
-                        {isInst ? '✓ Ready' : '+ Install'}
+                        {isInst ? '✓ Queued' : liveAsset ? '+ Download' : '+ Build PKG'}
                       </button>
                     </div>
                   </div>
@@ -382,31 +357,36 @@ export function NexusAppCenterView({
             </div>
           ) : (
             <div className="nexus-panel divide-y divide-cyan-500/20 rounded-xl">
-              {filteredApps.map((app) => (
-                <div
-                  key={app.id}
-                  onClick={() => setSelectedApp(app)}
-                  className="flex items-center justify-between gap-3 px-3 py-2 cursor-pointer hover:bg-cyan-500/10"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="scale-75"><NexusAppIcon iconKey={app.iconKey} /></div>
-                    <div>
-                      <div className="text-xs font-bold text-white">{app.name}</div>
-                      <div className="text-[11px] text-slate-400">{app.category} · {app.sizeMb} MB</div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleInstallApp(app);
-                    }}
-                    className="nexus-btn-blue rounded-md px-3 py-1 text-xs font-bold text-white"
+              {filteredTools.map((tool) => {
+                const chosenVer = selectedVersions[tool.id] ?? tool.versions[0];
+                return (
+                  <div
+                    key={tool.id}
+                    onClick={() => setSelectedToolId(tool.id)}
+                    className="flex items-center justify-between gap-3 px-3 py-2 cursor-pointer hover:bg-cyan-500/10"
                   >
-                    + Install
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="scale-75 shrink-0"><NexusAppIcon iconKey={tool.iconKey} /></div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">{tool.name}</div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {tool.repoSlug} · {chosenVer} · {tool.sizeMb} MB
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleInstallTool(tool, chosenVer);
+                      }}
+                      className="nexus-btn-blue rounded-md px-3 py-1 text-xs font-bold text-white shrink-0"
+                    >
+                      + Download
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -423,7 +403,7 @@ export function NexusAppCenterView({
                 <button
                   key={emu}
                   type="button"
-                  onClick={() => onNavigateSection('library')}
+                  onClick={() => setActiveTab('Emulators')}
                   className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-xs text-slate-200 hover:bg-cyan-500/15 hover:text-white"
                 >
                   <span>{emu}</span>
@@ -455,40 +435,46 @@ export function NexusAppCenterView({
         </aside>
       </div>
 
-      {/* BOTTOM APP INFO + 4 ACTION BUTTONS BAR matching Screenshot 1 */}
+      {/* BOTTOM APP INFO + 4 ACTION BUTTONS BAR */}
       <div className="nexus-panel-bright flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-2.5">
         <div className="flex items-center gap-3 min-w-[240px] flex-1">
           <div className="flex h-9 w-9 items-center justify-center rounded-full bg-cyan-500/20 border border-cyan-400/50 text-cyan-300 shrink-0">
             <Info className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-bold text-amber-300">App Info:</div>
-            <div className="truncate text-xs text-slate-200">{selectedApp.description}</div>
+            <div className="text-xs font-bold text-amber-300">
+              {selectedTool.name} ({activeVersion}) · {selectedTool.repoSlug}
+            </div>
+            <div className="truncate text-xs text-slate-200">{selectedTool.description}</div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => handleInstallApp(selectedApp)}
+            onClick={() => handleInstallTool(selectedTool, activeVersion)}
             className="nexus-btn-green inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Install</span>
+            <span>Download / Build PKG</span>
           </button>
 
           <button
             type="button"
-            onClick={() => onToggleFavorite(selectedApp.id)}
+            onClick={() => onToggleFavorite(selectedTool.id)}
             className="nexus-btn-blue inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white"
           >
-            <Star className={`h-3.5 w-3.5 ${favoriteSet.has(selectedApp.id) ? 'fill-amber-300 text-amber-300' : ''}`} />
-            <span>{favoriteSet.has(selectedApp.id) ? 'Favorited' : 'Add to Favorites'}</span>
+            <Star className={`h-3.5 w-3.5 ${favoriteSet.has(selectedTool.id) ? 'fill-amber-300 text-amber-300' : ''}`} />
+            <span>{favoriteSet.has(selectedTool.id) ? 'Favorited' : 'Add to Favorites'}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setAppStatusMsg(`${selectedApp.name} · ${selectedApp.category} · ${selectedApp.sizeMb} MB · Rating ★ ${selectedApp.rating}`)}
+            onClick={() =>
+              setAppStatusMsg(
+                `${selectedTool.name} (${activeVersion}) · Repo: ${selectedTool.repoSlug} · Size: ${selectedTool.sizeMb} MB · Rating ★ ${selectedTool.rating}`
+              )
+            }
             className="nexus-btn-purple inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white"
           >
             <Info className="h-3.5 w-3.5" />
@@ -497,19 +483,12 @@ export function NexusAppCenterView({
 
           <button
             type="button"
-            onClick={() => handleRunApp(selectedApp)}
+            onClick={() => handleRunTool(selectedTool)}
             className="nexus-btn-green inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
             <span>Run</span>
           </button>
-        </div>
-
-        <div className="hidden items-center gap-2 border-l border-cyan-500/30 pl-3 2xl:flex">
-          <div className="text-right">
-            <div className="font-display text-sm font-black text-white">NEXUS</div>
-            <div className="text-[10px] italic text-amber-300">Your Ultimate Console</div>
-          </div>
         </div>
       </div>
     </div>

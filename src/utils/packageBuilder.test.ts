@@ -5,6 +5,7 @@ import { parsePkgBytes } from './pkgParser';
 import { inspectAutoPkgEntries } from './pkgPacker';
 import {
   buildAutoBuildPkgFromCatalog,
+  buildCatalogRepoCachePayload,
   buildDownloadArtifactForItem,
   buildUsbStarterPack,
 } from './packageBuilder';
@@ -88,4 +89,21 @@ test('buildAutoBuildPkgFromCatalog builds verifiable multi-file PS3 PKG with cat
   assert.ok(inspected.entries.some((e) => e.path === 'PARAM.SFO'));
   assert.ok(inspected.entries.some((e) => e.path === 'ICON0.PNG'));
   assert.ok(inspected.entries.some((e) => e.path === 'USRDIR/repo_cache.json'));
+});
+
+test('buildCatalogRepoCachePayload places live HTTPS downloadUrl items before local ISO items', () => {
+  const localItem = { ...INITIAL_CATALOG[0], id: 'local-1', title: 'Local ISO', downloadUrl: undefined };
+  const liveItem = {
+    ...INITIAL_CATALOG[1],
+    id: 'live-1',
+    title: 'Live PKG Release',
+    downloadUrl: 'https://github.com/bucanero/apollo-ps3/releases/latest/download/apollo-ps3.pkg',
+  };
+  const payload = buildCatalogRepoCachePayload([localItem, liveItem], {
+    appName: 'NEXUS PS3',
+    titleId: 'NEXUS0001',
+  });
+  assert.equal(payload.items[0].title, 'Live PKG Release');
+  assert.equal(payload.items[0].downloadUrl, liveItem.downloadUrl);
+  assert.equal(payload.items[1].title, 'Local ISO');
 });

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Check,
@@ -7,33 +7,72 @@ import {
   Download,
   RotateCcw,
   Save,
+  Upload,
 } from 'lucide-react';
-import { NEXUS_BACKUP_GAMES, NEXUS_RECENT_BACKUPS } from '../../data/nexusMockData';
-import type { ConsoleState, SaveProgressSlot } from '../../types/ps3';
-import { buildZipArchive } from '../../utils/zip';
+import type { CatalogItem, ConsoleState, ModPatch, SaveProgressSlot } from '../../types/ps3';
+import { formatBytes } from '../../utils/downloadEngine';
+import { buildZipArchive, parseZipArchive } from '../../utils/zip';
 import { NexusPosterArt } from './NexusArtwork';
 
-interface NexusBackupRestoreViewProps {
-  consoleState: ConsoleState;
-  saveSlots: Record<string, SaveProgressSlot>;
+interface BackupHistoryEntry {
+  id: string;
+  name: string;
+  size: string;
+  date: string;
 }
 
-const BACKUP_TABS = ['Backup Games', 'Restore Games', 'Backup Saves', 'Restore Saves'] as const;
+interface NexusBackupRestoreViewProps {
+  items: CatalogItem[];
+  consoleState: ConsoleState;
+  saveSlots: Record<string, SaveProgressSlot>;
+  customMods?: Record<string, ModPatch[]>;
+  onRestoreState?: (patch: {
+    consoleState?: Partial<ConsoleState>;
+    saveSlots?: Record<string, SaveProgressSlot>;
+  }) => void;
+}
 
-export function NexusBackupRestoreView({ consoleState, saveSlots }: NexusBackupRestoreViewProps) {
-  const [activeTab, setActiveTab] = useState<(typeof BACKUP_TABS)[number]>('Backup Games');
+const BACKUP_TABS = ['Backup Catalog', 'Restore Backup', 'Backup Saves', 'Restore Saves'] as const;
+const BACKUP_HISTORY_KEY = 'cellxmb_backup_history_v1';
+
+export function NexusBackupRestoreView({
+  items,
+  consoleState,
+  saveSlots,
+  customMods = {},
+  onRestoreState,
+}: NexusBackupRestoreViewProps) {
+  const [activeTab, setActiveTab] = useState<(typeof BACKUP_TABS)[number]>('Backup Catalog');
+  const selectableItems = useMemo(() => items.slice(0, 12), [items]);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(
-    () => new Set(NEXUS_BACKUP_GAMES.map((g) => g.id))
+    () => new Set(selectableItems.map((g) => g.id))
   );
-  const [recentBackups, setRecentBackups] = useState(NEXUS_RECENT_BACKUPS);
+  const [recentBackups, setRecentBackups] = useState<BackupHistoryEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(BACKUP_HISTORY_KEY);
+      return raw ? (JSON.parse(raw) as BackupHistoryEntry[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [includeSaves, setIncludeSaves] = useState(true);
   const [includeSettings, setIncludeSettings] = useState(true);
-  const [compressZip, setCompressZip] = useState(true);
-  const [encryptBackup, setEncryptBackup] = useState(false);
-  const [progress, setProgress] = useState(100);
+  const [includeMods, setIncludeMods] = useState(true);
+  const [lastBackupBytes, setLastBackupBytes] = useState<number>(0);
+  const [lastBackupMs, setLastBackupMs] = useState<number | null>(null);
+  const [progress, setProgress] = useState<number>(0);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
-  const toggleGame = (id: string) => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(BACKUP_HISTORY_KEY, JSON.stringify(recentBackups));
+    } catch {
+      // ignore storage errors
+    }
+  }, [recentBackups]);
+
+  const toggleItem = (id: string) => {
     setCheckedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -42,25 +81,85 @@ export function NexusBackupRestoreView({ consoleState, saveSlots }: NexusBackupR
     });
   };
 
+  const handleRestoreFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      let restoredConsole: Partial<ConsoleState> | undefined;
+      let restoredSaves: Record<string, SaveProgressSlot> | undefined;
+      let restoredCount = 0;
+
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        if (parsed.consoleState && typeof parsed.consoleState === 'object') {
+          restoredConsole = parsed.consoleState as Partial<ConsoleState>;
+        }
+        if (parsed.saveSlots && typeof parsed.saveSlots === 'object') {
+          restoredSaves = parsed.saveSlots as Record<string, SaveProgressSlot>;
+        }
+      } else {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const entries = await parseZipArchive(buf);
+        if (entries.length === 0) {
+          setBackupNotice(`Archive "${file.name}" contained no readable backup entries.`);
+          return;
+        }
+        for (const entry of entries) {
+          if (entry.path.endsWith('NEXUS_CONSOLE_SETTINGS.json')) {
+            restoredConsole = JSON.parse(entry.text) as Partial<ConsoleState>;
+          } else if (entry.path.endsWith('SAVES_INDEX.json')) {
+            restoredSaves = JSON.parse(entry.text) as Record<string, SaveProgressSlot>;
+          } else if (entry.path.endsWith('NEXUS_BACKUP_MANIFEST.json')) {
+            const manifest = JSON.parse(entry.text) as { items?: unknown[] };
+            if (Array.isArray(manifest.items)) restoredCount = manifest.items.length;
+          }
+        }
+      }
+
+      if (!restoredConsole && !restoredSaves && restoredCount === 0) {
+        setBackupNotice(`Loaded "${file.name}", but no NEXUS settings or save manifest was found inside.`);
+        return;
+      }
+
+      onRestoreState?.({ consoleState: restoredConsole, saveSlots: restoredSaves });
+      const savedCount = restoredSaves ? Object.keys(restoredSaves).length : 0;
+      setProgress(100);
+      setBackupNotice(
+        `Restored backup "${file.name}" (${savedCount} save slots${
+          restoredCount > 0 ? `, ${restoredCount} titles` : ''
+        }${restoredConsole ? ', console settings' : ''})!`
+      );
+    } catch {
+      setBackupNotice(`Failed to parse backup file "${file.name}". Please choose a valid .zip or .json backup.`);
+    }
+  };
+
   const handleStartBackup = () => {
-    const selected = NEXUS_BACKUP_GAMES.filter((g) => checkedIds.has(g.id));
-    if (selected.length === 0) {
-      setBackupNotice('Select at least one game or save slot to back up.');
+    const selected = selectableItems.filter((g) => checkedIds.has(g.id));
+    if (selected.length === 0 && !includeSaves && !includeSettings) {
+      setBackupNotice('Select at least one title or backup option.');
       return;
     }
 
-    setProgress(45);
+    const t0 = performance.now();
+    setProgress(40);
     const files: { path: string; data: string }[] = [
       {
         path: 'NEXUS_BACKUP_MANIFEST.json',
         data: JSON.stringify(
           {
             createdAt: new Date().toISOString(),
-            games: selected.map((s) => s.title),
-            includeSaves,
-            includeSettings,
-            compressZip,
-            encryptBackup,
+            itemCount: selected.length,
+            items: selected.map((s) => ({
+              id: s.id,
+              title: s.title,
+              titleId: s.titleId,
+              sizeMb: s.sizeMb,
+              downloadUrl: s.downloadUrl || '',
+            })),
           },
           null,
           2
@@ -79,34 +178,50 @@ export function NexusBackupRestoreView({ consoleState, saveSlots }: NexusBackupR
         data: JSON.stringify(consoleState, null, 2),
       });
     }
+    if (includeMods) {
+      files.push({
+        path: 'dev_hdd0/tmp/NEXUS_CUSTOM_MODS.json',
+        data: JSON.stringify(customMods, null, 2),
+      });
+    }
 
     const zipBytes = buildZipArchive(files);
+    const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
     const copy = new Uint8Array(zipBytes.length);
     copy.set(zipBytes);
     const url = URL.createObjectURL(new Blob([copy.buffer], { type: 'application/zip' }));
-    const fileName = `NEXUS - Backup_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.zip`;
+    const fileName = `NEXUS_Backup_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.zip`;
     const a = document.createElement('a');
     a.href = url;
     a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
 
+    setLastBackupBytes(zipBytes.length);
+    setLastBackupMs(elapsedMs);
     setProgress(100);
     setRecentBackups((prev) => [
       {
         id: `rb-${Date.now()}`,
         name: fileName,
-        size: `${selected.reduce((sum, g) => sum + g.sizeGb, 0).toFixed(1)} GB`,
-        date: '15/12/2026',
+        size: formatBytes(zipBytes.length),
+        date: new Date().toLocaleDateString('en-GB'),
       },
-      ...prev.slice(0, 4),
+      ...prev.slice(0, 9),
     ]);
-    setBackupNotice(`Downloaded real ZIP archive (${fileName}) for ${selected.length} titles!`);
+    setBackupNotice(`Built & downloaded real ZIP archive (${fileName}, ${formatBytes(zipBytes.length)}) in ${elapsedMs} ms!`);
   };
 
   return (
     <div className="space-y-3">
-      {/* Top Tabs matching Screenshot 6 */}
+      <input
+        ref={restoreInputRef}
+        type="file"
+        accept=".zip,.json"
+        onChange={handleRestoreFileChange}
+        className="hidden"
+      />
+      {/* Top Tabs */}
       <div className="nexus-panel flex flex-wrap items-center gap-1.5 rounded-xl p-1.5">
         {BACKUP_TABS.map((tab) => {
           const active = activeTab === tab;
@@ -139,31 +254,53 @@ export function NexusBackupRestoreView({ consoleState, saveSlots }: NexusBackupR
       )}
 
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-        {/* Left/Center: Select Games to Backup + Recent Backups */}
         <div className="space-y-3 xl:col-span-7">
+          {(activeTab === 'Restore Backup' || activeTab === 'Restore Saves') && (
+            <section className="nexus-panel-bright flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-400/50 p-3">
+              <div>
+                <div className="font-display text-sm font-bold text-white">
+                  {activeTab}: Upload NEXUS .ZIP / .JSON Backup
+                </div>
+                <div className="text-xs text-slate-300">
+                  Select a real backup archive exported from NEXUS to restore save slots &amp; settings.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => restoreInputRef.current?.click()}
+                className="nexus-btn-green inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Choose .ZIP / .JSON</span>
+              </button>
+            </section>
+          )}
+
           <section className="nexus-panel-bright rounded-xl p-3 space-y-2.5">
             <div className="flex items-center justify-between border-b border-cyan-500/30 pb-1.5">
-              <h2 className="font-display text-sm font-bold text-white">Select Games to Backup</h2>
+              <h2 className="font-display text-sm font-bold text-white">Select Real Catalog Titles to Backup</h2>
               <span className="font-mono-tabular text-[11px] text-cyan-300">
-                {checkedIds.size} / {NEXUS_BACKUP_GAMES.length} Selected
+                {checkedIds.size} / {selectableItems.length} Selected
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {NEXUS_BACKUP_GAMES.map((game) => {
+              {selectableItems.map((game) => {
                 const checked = checkedIds.has(game.id);
                 return (
                   <button
                     key={game.id}
                     type="button"
-                    onClick={() => toggleGame(game.id)}
+                    onClick={() => toggleItem(game.id)}
                     className={`nexus-card relative overflow-hidden rounded-xl p-1 text-left transition-all ${
                       checked ? 'ring-2 ring-cyan-400/75' : 'opacity-70'
                     }`}
                   >
                     <div className="relative aspect-[4/4.2] w-full overflow-hidden rounded-lg">
                       <NexusPosterArt
-                        artKey={game.artKey}
+                        artKey="galaxy"
+                        customImage={game.coverImage}
+                        titleId={game.titleId}
                         showPs3Bar={false}
                         fallbackTitle={game.title}
                         className="h-full w-full"
@@ -187,46 +324,44 @@ export function NexusBackupRestoreView({ consoleState, saveSlots }: NexusBackupR
             </div>
           </section>
 
-          {/* Recent Backups */}
+          {/* Real Persisted Backup History */}
           <section className="nexus-panel rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between border-b border-cyan-500/25 pb-1.5">
-              <h3 className="font-display text-sm font-bold text-white">Recent Backups</h3>
-              <button
-                type="button"
-                onClick={() => setBackupNotice(`Showing ${recentBackups.length} verified archives.`)}
-                className="nexus-btn-blue rounded-full px-3 py-0.5 text-[11px] font-bold text-white"
-              >
-                View All Backups »
-              </button>
+              <h3 className="font-display text-sm font-bold text-white">Generated Backups History</h3>
+              <span className="font-mono-tabular text-xs text-cyan-300">{recentBackups.length} Archives</span>
             </div>
-            <div className="space-y-1.5">
-              {recentBackups.map((bk) => (
-                <div
-                  key={bk.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-cyan-500/20 bg-[#030b22]/75 px-3 py-1.5 text-xs"
-                >
-                  <span className="flex items-center gap-2 truncate font-semibold text-white">
-                    <Save className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
-                    <span className="truncate">{bk.name}</span>
-                  </span>
-                  <span className="font-mono-tabular text-slate-300 shrink-0">{bk.size}</span>
-                  <span className="font-mono-tabular text-cyan-300 shrink-0">{bk.date}</span>
-                </div>
-              ))}
-            </div>
+            {recentBackups.length === 0 ? (
+              <div className="rounded-lg border border-cyan-500/20 bg-[#030b22]/75 px-3 py-4 text-center text-xs text-slate-300">
+                No backups generated yet. Click <span className="font-bold text-cyan-300">Start Backup</span> to package a real .ZIP archive.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {recentBackups.map((bk) => (
+                  <div
+                    key={bk.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-cyan-500/20 bg-[#030b22]/75 px-3 py-1.5 text-xs"
+                  >
+                    <span className="flex items-center gap-2 truncate font-semibold text-white">
+                      <Save className="h-3.5 w-3.5 text-cyan-300 shrink-0" />
+                      <span className="truncate">{bk.name}</span>
+                    </span>
+                    <span className="font-mono-tabular text-slate-300 shrink-0">{bk.size}</span>
+                    <span className="font-mono-tabular text-cyan-300 shrink-0">{bk.date}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         </div>
 
-        {/* Right: Backup Progress 100% + Options + Start Backup + Restore Point */}
         <aside className="space-y-3 xl:col-span-5">
           <section className="nexus-panel-bright rounded-xl p-3.5 space-y-3">
             <div className="flex items-center gap-2 border-b border-cyan-500/30 pb-1.5">
               <Archive className="h-4 w-4 text-cyan-300" />
-              <h2 className="font-display text-sm font-bold text-white">Backup Progress</h2>
+              <h2 className="font-display text-sm font-bold text-white">Real ZIP Builder Status</h2>
             </div>
 
             <div className="grid grid-cols-12 gap-3 items-center">
-              {/* 100% Ring */}
               <div className="col-span-5 flex justify-center">
                 <div className="relative h-28 w-28">
                   <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
@@ -251,35 +386,31 @@ export function NexusBackupRestoreView({ consoleState, saveSlots }: NexusBackupR
               </div>
 
               <div className="col-span-7 space-y-1 text-xs">
-                {['Compressing Files...', 'Creating Backup...', 'Verifying Data...', 'Backup Complete!'].map((step) => (
-                  <div key={step} className="flex items-center gap-1.5 text-emerald-300 font-semibold">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                    <span>{step}</span>
-                  </div>
-                ))}
+                <div className="flex items-center gap-1.5 text-slate-200">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>{Object.keys(saveSlots).length} Save Slots Included</span>
+                </div>
+                <div className="flex items-center gap-1.5 text-slate-200">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <span>{checkedIds.size} Catalog Entries</span>
+                </div>
                 <div className="pt-1 font-mono-tabular text-slate-200 space-y-0.5">
-                  <div>Backup Size : <span className="font-bold text-white">12.8 GB</span></div>
-                  <div>Time : <span className="font-bold text-white">02:15</span></div>
+                  <div>Archive Size : <span className="font-bold text-white">{lastBackupBytes > 0 ? formatBytes(lastBackupBytes) : '--'}</span></div>
+                  <div>Build Time : <span className="font-bold text-white">{lastBackupMs !== null ? `${lastBackupMs} ms` : '--'}</span></div>
                 </div>
               </div>
-            </div>
-
-            <div className="flex items-center justify-center gap-2 rounded-full border border-emerald-400/70 bg-gradient-to-r from-emerald-600/80 to-green-500/80 py-1.5 text-xs font-extrabold text-white shadow-[0_0_14px_rgba(34,197,94,0.45)]">
-              <CheckCircle2 className="h-4 w-4" />
-              <span>Backup Completed Successfully!</span>
             </div>
           </section>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
             <section className="nexus-panel rounded-xl p-3 sm:col-span-7 space-y-1.5">
               <h3 className="font-display text-xs font-bold text-white border-b border-cyan-500/25 pb-1">
-                Backup Options
+                Backup Contents
               </h3>
               {[
                 { label: 'Include Game Saves', val: includeSaves, set: setIncludeSaves },
-                { label: 'Include Settings', val: includeSettings, set: setIncludeSettings },
-                { label: 'Compress Files (ZIP)', val: compressZip, set: setCompressZip },
-                { label: 'Encrypt Backup', val: encryptBackup, set: setEncryptBackup },
+                { label: 'Include Console Settings', val: includeSettings, set: setIncludeSettings },
+                { label: 'Include Custom Mods', val: includeMods, set: setIncludeMods },
               ].map((opt) => (
                 <label key={opt.label} className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
                   <input
@@ -308,12 +439,12 @@ export function NexusBackupRestoreView({ consoleState, saveSlots }: NexusBackupR
               <RotateCcw className="h-7 w-7 text-cyan-300 shrink-0" />
               <div>
                 <div className="font-display text-xs font-bold text-white">Restore Point</div>
-                <div className="text-[11px] text-slate-300">Restore your system from a previous backup.</div>
+                <div className="text-[11px] text-slate-300">Import any .ZIP or .JSON backup exported earlier.</div>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setBackupNotice('System restore point 15/12/2026 verified & staged!')}
+              onClick={() => restoreInputRef.current?.click()}
               className="nexus-btn-purple inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold text-white shrink-0"
             >
               <RotateCcw className="h-3.5 w-3.5" />

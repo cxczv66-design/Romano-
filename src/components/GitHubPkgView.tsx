@@ -106,12 +106,12 @@ export function GitHubPkgView({
   accentHex,
 }: GitHubPkgViewProps) {
   const [config, setConfig] = useState<GitHubProjectConfig>({
-    repoName: 'cellxmb-ps3-pkg',
-    appName: 'CellXMB Studio',
-    titleId: 'CELLXMB01',
+    repoName: 'nexus-ps3-pkg',
+    appName: 'NEXUS PS3',
+    titleId: 'NEXUS0001',
     version: '01.00',
     firmwareTarget: 'CFW & HEN Universal',
-    defaultRepoUrl: 'https://raw.githubusercontent.com/your-user/your-repo/main/repos.example.json',
+    defaultRepoUrl: 'https://raw.githubusercontent.com/your-user/nexus-ps3-pkg/main/repos.example.json',
     includeNetsrvClient: true,
     includeWebmanBridge: true,
     includeSfoPatcher: true,

@@ -3,9 +3,18 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { INITIAL_CATALOG } from './src/data/catalog';
-import { generateExpandedCatalog } from './src/utils/bulkCatalog';
 import { buildAutoBuildPkgFromCatalog } from './src/utils/packageBuilder';
 import { inspectAutoPkgEntries } from './src/utils/pkgPacker';
+import {
+  GLOBAL_DAT_SYSTEMS,
+  GLOBAL_HOMEBREW_JSON_URL,
+  GLOBAL_PS3TDB_URL,
+  GLOBAL_THEMES_REPO_URL,
+  parseClrMameProDat,
+  parseHomebrewCatalogJson,
+  parsePs3TdbText,
+  rankGlobalCatalog,
+} from './src/utils/globalCatalogSync';
 import type { CatalogItem, GitHubProjectConfig } from './src/types/ps3';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -223,7 +232,6 @@ interface CachedAutoBuild {
 }
 
 let cachedAutoBuild: CachedAutoBuild | null = null;
-const SERVER_BUILTIN_10K = generateExpandedCatalog(10000, 'builtin-scale-10k');
 
 function runServerAutoPkgBuild(params: {
   config?: Partial<GitHubProjectConfig>;
@@ -240,7 +248,7 @@ function runServerAutoPkgBuild(params: {
   const includeBuiltins = params.includeBuiltins !== false;
   const customList = Array.isArray(params.customItems) ? params.customItems : [];
   const items = includeBuiltins
-    ? [...customList, ...INITIAL_CATALOG, ...SERVER_BUILTIN_10K]
+    ? [...customList, ...INITIAL_CATALOG]
     : customList.length > 0
     ? customList
     : INITIAL_CATALOG;
@@ -667,6 +675,429 @@ async function startServer() {
       reports: repoReports,
       items: syncedItems,
     });
+  });
+
+  // Global Real Multi-System Database Sync (GameTDB PS3 + HunterBowTen Homebrew + Libretro Redump/No-Intro/FBNeo + PS3-Pro Themes)
+  let cachedGlobalSync: {
+    builtAt: number;
+    items: CatalogItem[];
+    sources: Array<{ id: string; label: string; count: number; ok: boolean }>;
+  } | null = null;
+
+  app.post('/api/library/global-sync', async (req, res) => {
+    const forceRefresh = Boolean(req.body?.force);
+    const systemsFilter: string[] | null = Array.isArray(req.body?.systems)
+      ? req.body.systems.map((s: unknown) => String(s))
+      : null;
+
+    if (!forceRefresh && !systemsFilter && cachedGlobalSync && Date.now() - cachedGlobalSync.builtAt < 30 * 60 * 1000) {
+      res.json({
+        ok: true,
+        cached: true,
+        count: cachedGlobalSync.items.length,
+        sources: cachedGlobalSync.sources,
+        items: cachedGlobalSync.items,
+      });
+      return;
+    }
+
+    const sources: Array<{ id: string; label: string; count: number; ok: boolean }> = [];
+    const collected: CatalogItem[] = [];
+
+    const includeSystem = (id: string) => !systemsFilter || systemsFilter.includes(id);
+
+    const tasks: Array<Promise<void>> = [];
+
+    // 1. HunterBowTen PS3 Homebrew Catalog (Direct .PKG URLs + Icons)
+    if (includeSystem('homebrew')) {
+      tasks.push(
+        (async () => {
+          try {
+            const resp = await fetch(GLOBAL_HOMEBREW_JSON_URL, {
+              headers: { 'User-Agent': 'NEXUS-PS3-GlobalSync/1.0' },
+              signal: AbortSignal.timeout(12000),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const text = await resp.text();
+            const parsed = parseHomebrewCatalogJson(text);
+            collected.push(...parsed);
+            sources.push({ id: 'homebrew', label: 'PS3 Homebrew Catalog (.PKG)', count: parsed.length, ok: true });
+          } catch {
+            sources.push({ id: 'homebrew', label: 'PS3 Homebrew Catalog (.PKG)', count: 0, ok: false });
+          }
+        })()
+      );
+    }
+
+    // 2. GameTDB Official PS3 Database (ps3tdb.txt)
+    if (includeSystem('ps3')) {
+      tasks.push(
+        (async () => {
+          try {
+            const resp = await fetch(GLOBAL_PS3TDB_URL, {
+              headers: { 'User-Agent': 'NEXUS-PS3-GlobalSync/1.0' },
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const text = await resp.text();
+            const parsed = parsePs3TdbText(text, 6500);
+            collected.push(...parsed);
+            sources.push({ id: 'ps3', label: 'GameTDB PS3 Official', count: parsed.length, ok: true });
+          } catch {
+            sources.push({ id: 'ps3', label: 'GameTDB PS3 Official', count: 0, ok: false });
+          }
+        })()
+      );
+    }
+
+    // 3. PS3-Pro Themes GitHub Archive
+    if (includeSystem('themes')) {
+      tasks.push(
+        (async () => {
+          try {
+            const resp = await fetch(GLOBAL_THEMES_REPO_URL, {
+              headers: {
+                Accept: 'application/vnd.github+json',
+                'User-Agent': 'NEXUS-PS3-GlobalSync/1.0',
+              },
+              signal: AbortSignal.timeout(10000),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const entries = (await resp.json()) as Array<Record<string, unknown>>;
+            let count = 0;
+            if (Array.isArray(entries)) {
+              for (const ent of entries) {
+                const name = String(ent.name || '');
+                const dlUrl = typeof ent.download_url === 'string' ? ent.download_url : '';
+                if (!dlUrl || !/\.(p3t|pkg|zip)$/i.test(name)) continue;
+                const cleanName = name.replace(/\.(p3t|pkg|zip)$/i, '').replace(/[_-]+/g, ' ');
+                const sizeMb = Math.max(1, Math.round((Number(ent.size) || 1024 * 1024) / (1024 * 1024)));
+                collected.push({
+                  id: `gh-theme-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${count}`,
+                  repoId: 'repo-global-themes',
+                  title: cleanName,
+                  titleAr: `ثيم XMB: ${cleanName}`,
+                  titleId: `THM${String(count + 1).padStart(6, '0')}`,
+                  category: 'themes',
+                  systemLabel: 'XMB Themes · PS3-Pro',
+                  region: 'ALL',
+                  formats: ['PKG'],
+                  firmware: 'CFW & HEN',
+                  sizeMb,
+                  version: '01.00',
+                  streamable: false,
+                  coverAccent: '#0EA5E9',
+                  summaryAr: `ثيم XMB رسمي من أرشيف PS3-Pro/Themes (${name}).`,
+                  sourceNote: dlUrl,
+                  downloadUrl: dlUrl,
+                  defaultMods: [],
+                });
+                count++;
+              }
+            }
+            sources.push({ id: 'themes', label: 'PS3-Pro XMB Themes', count, ok: true });
+          } catch {
+            sources.push({ id: 'themes', label: 'PS3-Pro XMB Themes', count: 0, ok: false });
+          }
+        })()
+      );
+    }
+
+    // 4. Libretro Redump / No-Intro / FBNeo DAT Databases
+    for (const spec of GLOBAL_DAT_SYSTEMS) {
+      if (!includeSystem(spec.id)) continue;
+      tasks.push(
+        (async () => {
+          try {
+            const resp = await fetch(spec.datUrl, {
+              headers: { 'User-Agent': 'NEXUS-PS3-GlobalSync/1.0' },
+              signal: AbortSignal.timeout(18000),
+            });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const text = await resp.text();
+            const parsed = parseClrMameProDat(text, spec);
+            collected.push(...parsed);
+            sources.push({ id: spec.id, label: spec.systemLabel, count: parsed.length, ok: true });
+          } catch {
+            sources.push({ id: spec.id, label: spec.systemLabel, count: 0, ok: false });
+          }
+        })()
+      );
+    }
+
+    await Promise.all(tasks);
+    const ranked = rankGlobalCatalog(collected);
+
+    if (!systemsFilter && ranked.length > 0) {
+      cachedGlobalSync = {
+        builtAt: Date.now(),
+        items: ranked,
+        sources,
+      };
+    }
+
+    res.json({
+      ok: true,
+      cached: false,
+      count: ranked.length,
+      sources,
+      items: ranked,
+    });
+  });
+
+  const allowedThumbnailSystems = new Set(GLOBAL_DAT_SYSTEMS.map((s) => s.thumbnailSystem));
+  const libretroCoverCache = new Map<string, { ok: boolean; contentType: string; buf?: Buffer }>();
+  app.get('/api/covers/libretro', async (req, res) => {
+    const sys = typeof req.query?.sys === 'string' ? req.query.sys.trim() : '';
+    const rawName = typeof req.query?.name === 'string' ? req.query.name.trim() : '';
+    if (!allowedThumbnailSystems.has(sys) || !rawName || rawName.length > 180) {
+      res.status(404).end();
+      return;
+    }
+
+    const sanitized = rawName.replace(/[&*/:`<>?\\|"]/g, '_');
+    const cacheKey = `${sys}::${sanitized}`;
+    const cached = libretroCoverCache.get(cacheKey);
+    if (cached) {
+      if (!cached.ok || !cached.buf) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.buf);
+      return;
+    }
+
+    const encodedFile = encodeURIComponent(`${sanitized}.png`);
+    const url = `https://raw.githubusercontent.com/libretro-thumbnails/${sys}/master/Named_Boxarts/${encodedFile}`;
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const contentType = resp.headers.get('content-type') || 'image/png';
+        if (libretroCoverCache.size > 500) libretroCoverCache.clear();
+        libretroCoverCache.set(cacheKey, { ok: true, contentType, buf });
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(buf);
+        return;
+      }
+    } catch {
+      // ignore timeout
+    }
+
+    if (libretroCoverCache.size > 500) libretroCoverCache.clear();
+    libretroCoverCache.set(cacheKey, { ok: false, contentType: '' });
+    res.status(404).end();
+  });
+
+  const coverCache = new Map<string, { ok: boolean; contentType: string; buf?: Buffer }>();
+  app.get('/api/covers/:titleId', async (req, res) => {
+    const rawId = (req.params.titleId || '').toUpperCase().trim();
+    if (!/^(?:BLES|BCES|BLUS|BCUS|NPUB|NPUA|NPEB|NPEA|BLJM|BCJS|BLAS|BCAS|BLJS|NPJB)[0-9]{5}$/.test(rawId)) {
+      res.status(404).end();
+      return;
+    }
+
+    const cached = coverCache.get(rawId);
+    if (cached) {
+      if (!cached.ok || !cached.buf) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(cached.buf);
+      return;
+    }
+
+    const candidateRegions = rawId.startsWith('BCUS') || rawId.startsWith('BLUS') || rawId.startsWith('NPUB') || rawId.startsWith('NPUA')
+      ? ['US', 'EN']
+      : rawId.startsWith('BLJM') || rawId.startsWith('BCJS') || rawId.startsWith('BLJS') || rawId.startsWith('NPJB')
+      ? ['JA', 'EN']
+      : ['EN', 'US'];
+
+    for (const region of candidateRegions) {
+      try {
+        const url = `https://art.gametdb.com/ps3/cover/${region}/${rawId}.jpg`;
+        const resp = await fetch(url, { signal: AbortSignal.timeout(3000) });
+        if (resp.ok) {
+          const arrayBuf = await resp.arrayBuffer();
+          const buf = Buffer.from(arrayBuf);
+          const contentType = resp.headers.get('content-type') || 'image/jpeg';
+          if (coverCache.size > 500) coverCache.clear();
+          coverCache.set(rawId, { ok: true, contentType, buf });
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.send(buf);
+          return;
+        }
+      } catch {
+        // try next region
+      }
+    }
+
+    if (coverCache.size > 500) coverCache.clear();
+    coverCache.set(rawId, { ok: false, contentType: '' });
+    res.status(404).end();
+  });
+
+  app.get('/api/download/probe', async (req, res) => {
+    const rawUrl = typeof req.query?.url === 'string' ? req.query.url.trim() : '';
+    const check = isPublicHttpUrl(rawUrl);
+    if (!check.ok) {
+      res.status(400).json({ ok: false, error: check.error });
+      return;
+    }
+
+    try {
+      let headResp = await fetch(check.url.toString(), {
+        method: 'HEAD',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!headResp.ok || headResp.status === 405) {
+        headResp = await fetch(check.url.toString(), {
+          method: 'GET',
+          headers: { Range: 'bytes=0-0' },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(8000),
+        });
+      }
+
+      const contentRange = headResp.headers.get('content-range');
+      let totalBytes = Number(headResp.headers.get('content-length') || 0);
+      if (contentRange) {
+        const m = /\/(\d+)$/.exec(contentRange);
+        if (m) totalBytes = Number(m[1]);
+      }
+
+      const disp = headResp.headers.get('content-disposition') || '';
+      const fnMatch = /filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i.exec(disp);
+      const urlName = decodeURIComponent(check.url.pathname.split('/').pop() || 'download.bin');
+      const fileName = fnMatch?.[1] ? decodeURIComponent(fnMatch[1].trim()) : urlName;
+      const acceptRanges =
+        (headResp.headers.get('accept-ranges') || '').toLowerCase().includes('bytes') ||
+        headResp.status === 206;
+
+      res.json({
+        ok: headResp.ok,
+        status: headResp.status,
+        url: headResp.url || check.url.toString(),
+        fileName: fileName || 'package.bin',
+        contentLength: Number.isFinite(totalBytes) ? totalBytes : 0,
+        contentType: headResp.headers.get('content-type') || 'application/octet-stream',
+        acceptRanges,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'تعذر فحص رابط التحميل.',
+      });
+    }
+  });
+
+  app.get('/api/download/stream', async (req, res) => {
+    const rawUrl = typeof req.query?.url === 'string' ? req.query.url.trim() : '';
+    const check = isPublicHttpUrl(rawUrl);
+    if (!check.ok) {
+      res.status(400).json({ ok: false, error: check.error });
+      return;
+    }
+
+    const upstreamHeaders: Record<string, string> = {
+      'User-Agent': 'NEXUS-Resumable-Downloader/1.0',
+    };
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && /^bytes=\d+-\d*$/i.test(rangeHeader.trim())) {
+      upstreamHeaders.Range = rangeHeader.trim();
+    }
+
+    const controller = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const upstream = await fetch(check.url.toString(), {
+        method: 'GET',
+        headers: upstreamHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).json({
+          ok: false,
+          error: `استجاب الخادم المصدر بالرمز HTTP ${upstream.status}.`,
+        });
+        return;
+      }
+
+      res.status(upstream.status);
+      const passHeaders = [
+        'content-type',
+        'content-length',
+        'content-range',
+        'accept-ranges',
+        'content-disposition',
+        'etag',
+        'last-modified',
+      ];
+      for (const h of passHeaders) {
+        const val = upstream.headers.get(h);
+        if (val) res.setHeader(h, val);
+      }
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Content-Length, Content-Range, Accept-Ranges, Content-Disposition'
+      );
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          const canContinue = res.write(Buffer.from(value));
+          if (!canContinue) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+      }
+      res.end();
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'فشل البث المباشر من الرابط.',
+        });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  app.get('/api/download/speedtest', (req, res) => {
+    const requested = Number(req.query?.bytes) || 1024 * 1024;
+    const totalBytes = Math.min(4 * 1024 * 1024, Math.max(64 * 1024, requested));
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(totalBytes));
+    res.setHeader('Cache-Control', 'no-store');
+    const chunk = Buffer.alloc(64 * 1024, 0x5a);
+    let sent = 0;
+    while (sent < totalBytes) {
+      const next = Math.min(chunk.length, totalBytes - sent);
+      res.write(next === chunk.length ? chunk : chunk.subarray(0, next));
+      sent += next;
+    }
+    res.end();
   });
 
   app.post('/api/ps3/webman', async (req, res) => {

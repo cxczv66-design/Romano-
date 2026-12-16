@@ -20,11 +20,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import {
-  mockGameToCatalogItem,
-  NEXUS_MOCK_GAMES,
-  type NexusMockGame,
-} from '../../data/nexusMockData';
+import type { NexusArtKey } from '../../data/nexusMockData';
 import type { CatalogItem, ItemCategory, PackageFormat, SaveProgressSlot } from '../../types/ps3';
 import { parseBulkCatalogText } from '../../utils/bulkCatalog';
 import { formatStorageMb } from '../../utils/libraryEngine';
@@ -44,34 +40,38 @@ interface NexusGameLibraryViewProps {
   onImportCustomRepo: (name: string, url: string, imported: CatalogItem[]) => void;
   onSyncMegaGithub?: () => Promise<{ count: number; ok: boolean; message: string }>;
   megaSyncLoading?: boolean;
+  onSyncGlobalCatalog?: (force?: boolean) => Promise<{ count: number; ok: boolean; message: string }>;
+  globalSyncLoading?: boolean;
 }
 
-const GENRE_TABS = [
-  'All Games',
-  'Action',
-  'Adventure',
-  'Racing',
-  'Fighting',
-  'Sports',
-  'RPG',
-  'Shooter',
-] as const;
+const ART_CYCLE: NexusArtKey[] = [
+  'galaxy',
+  'gtav',
+  'gow3',
+  'tlou',
+  'rdr',
+  'uncharted3',
+  'bo2',
+  'nfsmw',
+  'spiderman',
+];
 
-type UnifiedEntry = {
-  id: string;
-  title: string;
-  titleId: string;
-  platform: string;
-  genre: string;
-  rating: number;
-  sizeLabel: string;
-  language: string;
-  modes: string;
-  artKey?: NexusMockGame['artKey'];
-  coverImage?: string;
-  catalogItem: CatalogItem;
-  isFeaturedMock: boolean;
-};
+function inferCategoryTab(item: CatalogItem): string {
+  if (item.id.startsWith('gh-') || item.downloadUrl) return 'Direct .PKG / GitHub';
+  if (item.systemLabel === 'PS3 Official') return 'PS3 Official';
+  if (item.category === 'homebrew-games') return 'PS3 Homebrew';
+  if (item.category === 'classics') {
+    const lbl = item.systemLabel.toUpperCase();
+    if (lbl.includes('PS2')) return 'PS2 Classics';
+    if (lbl.includes('PS1')) return 'PS1 Classics';
+    if (lbl.includes('PSP')) return 'PSP Classics';
+    return 'PS1 / PS2 / PSP';
+  }
+  if (item.category === 'retro') return 'Retro & Arcade';
+  if (item.category === 'apps') return 'Tools & Apps';
+  if (item.category === 'themes') return 'Themes';
+  return 'Other';
+}
 
 export function NexusGameLibraryView({
   items,
@@ -87,14 +87,17 @@ export function NexusGameLibraryView({
   onImportCustomRepo,
   onSyncMegaGithub,
   megaSyncLoading = false,
+  onSyncGlobalCatalog,
+  globalSyncLoading = false,
 }: NexusGameLibraryViewProps) {
-  const [activeGenre, setActiveGenre] = useState<string>('All Games');
+  const [activeTab, setActiveTab] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<'popularity' | 'name' | 'size'>('popularity');
-  const [filterBy, setFilterBy] = useState<'all' | 'streamable' | 'favorites' | 'project'>('all');
+  const [sortBy, setSortBy] = useState<'default' | 'name' | 'size'>('default');
+  const [filterBy, setFilterBy] = useState<'all' | 'streamable' | 'favorites' | 'github'>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [page, setPage] = useState(1);
-  const [selectedId, setSelectedId] = useState<string>(NEXUS_MOCK_GAMES[0].id);
+  const [selectedId, setSelectedId] = useState<string>(() => items[0]?.id ?? '');
+  const [chosenFormat, setChosenFormat] = useState<PackageFormat>('PKG');
   const [showToolsDrawer, setShowToolsDrawer] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
 
@@ -113,118 +116,51 @@ export function NexusGameLibraryView({
     setPage(1);
   }, [selectedSystemId]);
 
-  const unifiedEntries = useMemo<UnifiedEntry[]>(() => {
-    const mocks: UnifiedEntry[] = NEXUS_MOCK_GAMES.map((g) => ({
-      id: g.id,
-      title: g.title,
-      titleId: g.titleId,
-      platform: g.platform,
-      genre: g.genre,
-      rating: g.rating,
-      sizeLabel: g.sizeLabel,
-      language: g.language,
-      modes: g.modes,
-      artKey: g.artKey,
-      catalogItem: mockGameToCatalogItem(g),
-      isFeaturedMock: true,
-    }));
-
-    const projectEntries: UnifiedEntry[] = items.map((it, idx) => {
-      const artKeys: NexusMockGame['artKey'][] = [
-        'galaxy',
-        'gtav',
-        'gow3',
-        'tlou',
-        'rdr',
-        'uncharted3',
-        'bo2',
-        'nfsmw',
-        'spiderman',
-      ];
-      const labelParts = it.systemLabel.split('·').map((s) => s.trim());
-      const parsedPlatform = labelParts[0] || (
-        it.category === 'retro'
-          ? 'Retro'
-          : it.category === 'classics'
-          ? 'PS2/PS1'
-          : it.category === 'apps'
-          ? 'Tool'
-          : it.category === 'themes'
-          ? 'Theme'
-          : 'PS3'
-      );
-      const parsedGenre =
-        labelParts[1] ||
-        (it.category === 'retro'
-          ? 'Retro'
-          : it.category === 'classics'
-          ? 'Action'
-          : 'Adventure');
-
-      return {
-        id: it.id,
-        title: it.title,
-        titleId: it.titleId,
-        platform: parsedPlatform,
-        genre: parsedGenre,
-        rating: Number((9.0 - (idx % 7) * 0.1).toFixed(1)),
-        sizeLabel: formatStorageMb(it.sizeMb),
-        language: 'EN / AR',
-        modes: it.streamable ? 'ps3netsrv / PKG' : 'PKG Install',
-        artKey: artKeys[idx % artKeys.length],
-        coverImage: it.coverImage,
-        catalogItem: it,
-        isFeaturedMock: false,
-      };
-    });
-
-    return [...mocks, ...projectEntries];
+  const categoryTabs = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      const cat = inferCategoryTab(item);
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return ['All', ...Array.from(counts.keys())];
   }, [items]);
 
-  const filteredEntries = useMemo(() => {
+  const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = unifiedEntries.filter((e) => {
-      if (filterBy === 'project' && e.isFeaturedMock) return false;
-      if (filterBy === 'streamable' && !e.catalogItem.streamable) return false;
-      if (filterBy === 'favorites' && !favoriteSet.has(e.id)) return false;
-
-      const isMega = e.catalogItem.id.startsWith('mega-');
-      const megaSys = isMega ? e.catalogItem.id.split('-')[1] : null;
+    const list = items.filter((item) => {
+      if (filterBy === 'streamable' && !item.streamable) return false;
+      if (filterBy === 'favorites' && !favoriteSet.has(item.id)) return false;
+      if (filterBy === 'github' && !item.id.startsWith('gh-') && !item.downloadUrl) return false;
 
       if (selectedSystemId === 'ps3') {
-        if (isMega && megaSys !== 'ps3') return false;
-      } else if (selectedSystemId === 'mod') {
-        if (megaSys !== 'mod' && (!e.catalogItem.defaultMods || e.catalogItem.defaultMods.length === 0)) {
-          return false;
-        }
-      } else {
-        if (e.isFeaturedMock) return false;
-        if (isMega) {
-          if (megaSys !== selectedSystemId) return false;
-        } else if (selectedSystemId === 'ps2' || selectedSystemId === 'ps1' || selectedSystemId === 'psp') {
-          if (e.catalogItem.category !== 'classics') return false;
-        } else if (
-          selectedSystemId === 'retro' ||
-          selectedSystemId === 'arcade' ||
-          selectedSystemId === 'nintendo' ||
-          selectedSystemId === 'sega'
-        ) {
-          if (e.catalogItem.category !== 'retro') return false;
-        } else if (selectedSystemId === 'homebrew' || selectedSystemId === 'fan') {
-          if (e.catalogItem.category !== 'homebrew-games') return false;
-        }
+        if (item.category !== 'homebrew-games') return false;
+      } else if (selectedSystemId === 'ps2') {
+        if (item.category !== 'classics' || (item.systemLabel.toUpperCase().includes('PS1') || item.systemLabel.toUpperCase().includes('PSP'))) return false;
+      } else if (selectedSystemId === 'ps1') {
+        if (item.category !== 'classics' || (!item.systemLabel.toUpperCase().includes('PS1') && (item.systemLabel.toUpperCase().includes('PS2') || item.systemLabel.toUpperCase().includes('PSP')))) return false;
+      } else if (selectedSystemId === 'psp') {
+        if (item.category !== 'classics' || (!item.systemLabel.toUpperCase().includes('PSP') && (item.systemLabel.toUpperCase().includes('PS2') || item.systemLabel.toUpperCase().includes('PS1')))) return false;
+      } else if (selectedSystemId === 'retro') {
+        if (item.category !== 'retro') return false;
+      } else if (selectedSystemId === 'apps') {
+        if (item.category !== 'apps') return false;
+      } else if (selectedSystemId === 'themes') {
+        if (item.category !== 'themes') return false;
+      } else if (selectedSystemId === 'github') {
+        if (!item.id.startsWith('gh-') && !item.downloadUrl) return false;
       }
 
-      if (activeGenre !== 'All Games') {
-        if (e.genre.toLowerCase() !== activeGenre.toLowerCase()) return false;
+      if (activeTab !== 'All' && inferCategoryTab(item) !== activeTab) {
+        return false;
       }
 
       if (q) {
         return (
-          e.title.toLowerCase().includes(q) ||
-          e.titleId.toLowerCase().includes(q) ||
-          e.platform.toLowerCase().includes(q) ||
-          e.catalogItem.titleAr.toLowerCase().includes(q)
+          item.title.toLowerCase().includes(q) ||
+          item.titleId.toLowerCase().includes(q) ||
+          item.systemLabel.toLowerCase().includes(q) ||
+          item.titleAr.toLowerCase().includes(q) ||
+          item.summaryAr.toLowerCase().includes(q)
         );
       }
       return true;
@@ -234,26 +170,29 @@ export function NexusGameLibraryView({
       return [...list].sort((a, b) => a.title.localeCompare(b.title));
     }
     if (sortBy === 'size') {
-      return [...list].sort((a, b) => b.catalogItem.sizeMb - a.catalogItem.sizeMb);
+      return [...list].sort((a, b) => b.sizeMb - a.sizeMb);
     }
     return list;
-  }, [unifiedEntries, filterBy, favoriteSet, selectedSystemId, activeGenre, searchQuery, sortBy]);
+  }, [items, filterBy, favoriteSet, selectedSystemId, activeTab, searchQuery, sortBy]);
 
   const pageSize = 10;
-  const totalPages = Math.max(1, Math.ceil(filteredEntries.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const paged = useMemo(
-    () => filteredEntries.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filteredEntries, safePage]
+    () => filteredItems.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredItems, safePage]
   );
 
   const selectedEntry = useMemo(
-    () =>
-      unifiedEntries.find((e) => e.id === selectedId) ??
-      paged[0] ??
-      unifiedEntries[0],
-    [unifiedEntries, selectedId, paged]
+    () => items.find((i) => i.id === selectedId) ?? paged[0] ?? filteredItems[0] ?? items[0],
+    [items, selectedId, paged, filteredItems]
   );
+
+  useEffect(() => {
+    if (selectedEntry && selectedEntry.formats.length > 0) {
+      setChosenFormat(selectedEntry.formats[0]);
+    }
+  }, [selectedEntry]);
 
   const handleQuickAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -268,18 +207,18 @@ export function NexusGameLibraryView({
       region: 'ALL',
       formats: [quickFormat],
       firmware: 'CFW & HEN',
-      sizeMb: 640,
+      sizeMb: 64,
       version: '01.00',
       streamable: true,
       coverAccent: '#00a8ff',
-      summaryAr: `Custom title added in NEXUS Game Library (${quickFormat}).`,
+      summaryAr: `Custom title added by user (${quickFormat}).`,
       sourceNote: `/net0/PS3ISO/${quickTitle.trim().replace(/\s+/g, '_')}.iso`,
       defaultMods: [],
     };
     onQuickAddGame(newItem, false);
     setSelectedId(newItem.id);
     setQuickTitle('');
-    setFeedMsg(`Added "${newItem.title}" to your NEXUS Library!`);
+    setFeedMsg(`Added "${newItem.title}" to IndexedDB library!`);
   };
 
   const handleImportFeed = (e: React.FormEvent) => {
@@ -290,9 +229,8 @@ export function NexusGameLibraryView({
       return;
     }
     onImportCustomRepo('NEXUS Custom Repo', feedUrl || 'local://feed', parsed.items);
-    setFeedMsg(`Imported ${parsed.items.length} items into IndexedDB & Library!`);
+    setFeedMsg(`Imported ${parsed.items.length} real entries into IndexedDB!`);
     setFeedText('');
-    setFilterBy('project');
     setPage(1);
   };
 
@@ -314,9 +252,8 @@ export function NexusGameLibraryView({
         setFeedMsg(parsed.error);
         return;
       }
-      onImportCustomRepo('Remote Repo', feedUrl.trim(), parsed.items);
+      onImportCustomRepo('Remote Feed', feedUrl.trim(), parsed.items);
       setFeedMsg(`Fetched & imported ${parsed.items.length} titles!`);
-      setFilterBy('project');
       setPage(1);
     } catch {
       setFeedMsg('Network error reaching /api/library/fetch-feed');
@@ -327,14 +264,15 @@ export function NexusGameLibraryView({
     const payload = {
       repoName: 'NEXUS PS3 Sync',
       generatedAt: new Date().toISOString(),
-      totalItems: Math.min(items.length, 16384),
-      items: items.slice(0, 16384).map((it) => ({
+      totalItems: items.length,
+      items: items.map((it) => ({
         title: it.title,
         titleId: it.titleId,
         category: it.category,
         region: it.region,
         sizeMb: it.sizeMb,
         path: it.sourceNote,
+        downloadUrl: it.downloadUrl || '',
       })),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -344,87 +282,118 @@ export function NexusGameLibraryView({
     a.download = 'repo_cache.json';
     a.click();
     URL.revokeObjectURL(url);
-    setFeedMsg('Exported repo_cache.json for PS3 sync!');
+    setFeedMsg(`Exported repo_cache.json (${items.length} items)!`);
   };
 
   return (
     <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-      {/* CENTER: Genre Tabs, Search Bar, 5x2 Game Grid, Pagination */}
+      {/* CENTER: Category Tabs, Search Bar, Game Grid, Real Pagination */}
       <div className="space-y-2.5 xl:col-span-9">
-        {/* Top Genre Tabs Bar */}
         <div className="nexus-panel flex flex-wrap items-center gap-1.5 rounded-xl p-1.5">
-          {GENRE_TABS.map((tab) => {
-            const active = activeGenre === tab;
+          {categoryTabs.map((tab) => {
+            const active = activeTab === tab;
             return (
               <button
                 key={tab}
                 type="button"
                 onClick={() => {
-                  setActiveGenre(tab);
+                  setActiveTab(tab);
                   setPage(1);
                 }}
                 className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-all whitespace-nowrap ${
-                  active
-                    ? 'nexus-nav-active'
-                    : 'text-slate-200 hover:bg-cyan-500/15 hover:text-white'
+                  active ? 'nexus-nav-active' : 'text-slate-200 hover:bg-cyan-500/15 hover:text-white'
                 }`}
               >
                 {tab}
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setShowToolsDrawer((s) => !s)}
-            className={`ml-auto inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
-              showToolsDrawer
-                ? 'nexus-btn-purple text-white'
-                : 'border border-cyan-500/40 bg-[#061840]/80 text-cyan-200 hover:border-cyan-400'
-            }`}
-          >
-            <span>More &amp; Library Tools</span>
-            <span>{showToolsDrawer ? '▲' : '▾'}</span>
-          </button>
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {onSyncGlobalCatalog && (
+              <button
+                type="button"
+                disabled={globalSyncLoading}
+                onClick={async () => {
+                  setFeedMsg('Syncing GameTDB PS3, Redump PS2/PS1/PSP, No-Intro Retro & Homebrew...');
+                  const res = await onSyncGlobalCatalog(true);
+                  setFeedMsg(res.message);
+                  setPage(1);
+                }}
+                className="nexus-btn-blue inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold text-white disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${globalSyncLoading ? 'animate-spin' : ''}`} />
+                <span>{globalSyncLoading ? 'Syncing Global DB...' : 'Sync Global DB'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowToolsDrawer((s) => !s)}
+              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                showToolsDrawer
+                  ? 'nexus-btn-purple text-white'
+                  : 'border border-cyan-500/40 bg-[#061840]/80 text-cyan-200 hover:border-cyan-400'
+              }`}
+            >
+              <span>Import &amp; Sync Tools</span>
+              <span>{showToolsDrawer ? '▲' : '▾'}</span>
+            </button>
+          </div>
         </div>
 
-        {/* Optional Integrated Library Tools Drawer (Quick Add + Import JSON/CSV/URL + Export repo_cache.json) */}
+        {(globalSyncLoading || feedMsg) && !showToolsDrawer && (
+          <div className="rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-100 flex items-center gap-2">
+            {globalSyncLoading && <RefreshCw className="h-3.5 w-3.5 animate-spin text-cyan-300 shrink-0" />}
+            <span>
+              {globalSyncLoading
+                ? 'Syncing real global game databases (GameTDB PS3, Redump PS2/PS1/PSP, No-Intro NES/SNES/GBA/N64/Genesis, FBNeo Arcade, PS3 Homebrew)...'
+                : feedMsg}
+            </span>
+          </div>
+        )}
+
         {showToolsDrawer && (
           <div className="nexus-panel-bright rounded-xl p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/25 pb-2">
               <div className="flex items-center gap-2 text-xs font-bold text-cyan-200">
                 <FolderPlus className="h-4 w-4" />
-                <span>Integrated Catalog Tools ({items.length.toLocaleString('en-US')} Indexed Titles)</span>
+                <span>Real Catalog Tools ({items.length.toLocaleString('en-US')} Indexed Titles)</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {onSyncGlobalCatalog && (
+                  <button
+                    type="button"
+                    disabled={globalSyncLoading}
+                    onClick={async () => {
+                      setFeedMsg('Syncing full global multi-system catalog...');
+                      const res = await onSyncGlobalCatalog(true);
+                      setFeedMsg(res.message);
+                      setPage(1);
+                    }}
+                    className="nexus-btn-blue inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-bold text-white disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${globalSyncLoading ? 'animate-spin' : ''}`} />
+                    <span>{globalSyncLoading ? 'Syncing Global DB...' : 'Sync Global Databases'}</span>
+                  </button>
+                )}
                 {onSyncMegaGithub && (
                   <button
                     type="button"
                     disabled={megaSyncLoading}
                     onClick={async () => {
-                      setFeedMsg('Syncing live GitHub PS3/Retro/Homebrew repositories...');
+                      setFeedMsg('Syncing live GitHub PS3/Retro/Homebrew releases...');
                       const res = await onSyncMegaGithub();
                       setFeedMsg(res.message);
                       if (res.ok && res.count > 0) {
-                        setFilterBy('project');
+                        setFilterBy('github');
                         setPage(1);
                       }
                     }}
                     className="nexus-btn-purple inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-bold text-white disabled:opacity-60"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${megaSyncLoading ? 'animate-spin' : ''}`} />
-                    <span>{megaSyncLoading ? 'Syncing GitHub...' : 'Sync Live GitHub Libraries'}</span>
+                    <span>{megaSyncLoading ? 'Syncing GitHub...' : 'Sync Live GitHub Releases'}</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFilterBy((f) => (f === 'project' ? 'all' : 'project'));
-                    setPage(1);
-                  }}
-                  className="nexus-btn-blue rounded-lg px-3 py-1 text-[11px] font-bold text-white"
-                >
-                  {filterBy === 'project' ? 'Show Featured NEXUS Grid' : `Browse Mega Catalog (${items.length.toLocaleString('en-US')})`}
-                </button>
                 <button
                   type="button"
                   onClick={handleExportRepoCache}
@@ -440,14 +409,14 @@ export function NexusGameLibraryView({
               <form onSubmit={handleQuickAddSubmit} className="space-y-2 rounded-lg border border-cyan-500/25 bg-slate-950/60 p-2.5">
                 <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
                   <PlusCircle className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Quick Add Custom Game / ISO / PKG</span>
+                  <span>Add Custom Game / ISO / PKG</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
                     value={quickTitle}
                     onChange={(e) => setQuickTitle(e.target.value)}
-                    placeholder="Game Title..."
+                    placeholder="Title..."
                     className="rounded border border-cyan-500/35 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-cyan-400 focus:outline-none"
                   />
                   <input
@@ -531,7 +500,7 @@ export function NexusGameLibraryView({
                 setSearchQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search for a game..."
+              placeholder="Search titles, Title ID, or GitHub releases..."
               className="w-full rounded-lg border border-cyan-500/35 bg-[#030b1f] py-1.5 pl-8 pr-3 text-xs text-white placeholder:text-slate-400 focus:border-cyan-400 focus:outline-none"
             />
           </div>
@@ -541,7 +510,7 @@ export function NexusGameLibraryView({
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             className="rounded-lg border border-cyan-500/40 bg-[#061840] px-2.5 py-1.5 text-xs font-semibold text-white focus:outline-none"
           >
-            <option value="popularity">Sort: Popularity</option>
+            <option value="default">Sort: Catalog Order</option>
             <option value="name">Sort: Name A-Z</option>
             <option value="size">Sort: Size</option>
           </select>
@@ -554,10 +523,10 @@ export function NexusGameLibraryView({
             }}
             className="rounded-lg border border-cyan-500/40 bg-[#061840] px-2.5 py-1.5 text-xs font-semibold text-white focus:outline-none"
           >
-            <option value="all">Filter: All ({filteredEntries.length.toLocaleString('en-US')})</option>
-            <option value="streamable">ps3netsrv Ready</option>
+            <option value="all">Filter: All ({filteredItems.length})</option>
+            <option value="github">Direct GitHub Assets</option>
+            <option value="streamable">ps3netsrv Streamable</option>
             <option value="favorites">Favorites ({favoriteIds.length})</option>
-            <option value="project">10K+ Project Index</option>
           </select>
 
           <div className="flex items-center rounded-lg border border-cyan-500/40 bg-[#041232] p-0.5">
@@ -580,25 +549,57 @@ export function NexusGameLibraryView({
           </div>
         </div>
 
-        {/* 5x2 Game Grid matching Screenshot 4 */}
-        {viewMode === 'grid' ? (
+        {/* Empty State or Real 5x2 Grid */}
+        {paged.length === 0 ? (
+          <div className="nexus-panel-bright rounded-xl p-8 text-center space-y-3">
+            <Gamepad2 className="mx-auto h-10 w-10 text-cyan-300 opacity-80" />
+            <div className="font-display text-base font-bold text-white">No Matching Titles in Current Filter</div>
+            <p className="mx-auto max-w-md text-xs text-slate-300">
+              Try resetting your search/filter, or sync live GitHub PS3/Retro/Homebrew repositories to populate real releases.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setActiveTab('All');
+                  setFilterBy('all');
+                }}
+                className="nexus-btn-blue rounded-lg px-4 py-2 text-xs font-bold text-white"
+              >
+                Reset Filters
+              </button>
+              {onSyncMegaGithub && (
+                <button
+                  type="button"
+                  disabled={megaSyncLoading}
+                  onClick={() => void onSyncMegaGithub()}
+                  className="nexus-btn-purple rounded-lg px-4 py-2 text-xs font-bold text-white"
+                >
+                  Sync Live GitHub Releases
+                </button>
+              )}
+            </div>
+          </div>
+        ) : viewMode === 'grid' ? (
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5">
-            {paged.map((entry) => {
-              const isSelected = selectedEntry?.id === entry.id;
-              const isMounted = mountedItemId === entry.id;
+            {paged.map((item, idx) => {
+              const isSelected = selectedEntry?.id === item.id;
+              const isMounted = mountedItemId === item.id;
               return (
                 <div
-                  key={entry.id}
-                  onClick={() => setSelectedId(entry.id)}
+                  key={item.id}
+                  onClick={() => setSelectedId(item.id)}
                   className={`nexus-card group cursor-pointer overflow-hidden rounded-xl p-1.5 flex flex-col justify-between ${
                     isSelected ? 'nexus-card-selected ring-2 ring-cyan-400/70' : ''
                   }`}
                 >
                   <div className="relative aspect-[4/4.3] w-full overflow-hidden rounded-lg border border-cyan-500/30">
                     <NexusPosterArt
-                      artKey={entry.artKey}
-                      customImage={entry.coverImage}
-                      fallbackTitle={entry.title}
+                      artKey={ART_CYCLE[idx % ART_CYCLE.length]}
+                      customImage={item.coverImage}
+                      fallbackTitle={item.title}
+                      titleId={item.titleId}
                       className="h-full w-full"
                     />
                     {isMounted && (
@@ -606,20 +607,24 @@ export function NexusGameLibraryView({
                         MOUNTED
                       </span>
                     )}
+                    {item.downloadUrl && (
+                      <span className="absolute left-1.5 bottom-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 border border-emerald-400/40">
+                        LIVE URL
+                      </span>
+                    )}
                   </div>
 
                   <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5">
-                    <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-300 font-mono-tabular">
-                      <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
-                      {entry.rating.toFixed(1)}
+                    <span className="font-mono-tabular text-[10px] font-bold text-cyan-200 truncate">
+                      {formatStorageMb(item.sizeMb)}
                     </span>
 
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedId(entry.id);
-                        onMountInstantPlay(entry.catalogItem, entry.catalogItem.formats[0] ?? 'ISO');
+                        setSelectedId(item.id);
+                        onMountInstantPlay(item, item.formats[0] ?? 'ISO');
                       }}
                       className="nexus-btn-blue inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-[11px] font-bold text-white"
                     >
@@ -633,26 +638,26 @@ export function NexusGameLibraryView({
           </div>
         ) : (
           <div className="nexus-panel divide-y divide-cyan-500/20 rounded-xl overflow-hidden">
-            {paged.map((entry) => (
+            {paged.map((item) => (
               <div
-                key={entry.id}
-                onClick={() => setSelectedId(entry.id)}
+                key={item.id}
+                onClick={() => setSelectedId(item.id)}
                 className={`flex items-center justify-between gap-3 px-3 py-2 cursor-pointer transition-colors ${
-                  selectedEntry?.id === entry.id ? 'bg-cyan-500/20' : 'hover:bg-cyan-500/10'
+                  selectedEntry?.id === item.id ? 'bg-cyan-500/20' : 'hover:bg-cyan-500/10'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="font-mono-tabular text-[11px] text-cyan-300">{entry.titleId}</span>
-                  <span className="truncate text-xs font-bold text-white">{entry.title}</span>
-                  <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300">{entry.platform}</span>
+                  <span className="font-mono-tabular text-[11px] text-cyan-300">{item.titleId}</span>
+                  <span className="truncate text-xs font-bold text-white">{item.title}</span>
+                  <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300">{item.systemLabel}</span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono-tabular text-xs text-slate-300">{entry.sizeLabel}</span>
+                  <span className="font-mono-tabular text-xs text-slate-300">{formatStorageMb(item.sizeMb)}</span>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onMountInstantPlay(entry.catalogItem, entry.catalogItem.formats[0] ?? 'ISO');
+                      onMountInstantPlay(item, item.formats[0] ?? 'ISO');
                     }}
                     className="nexus-btn-blue rounded px-2.5 py-1 text-[11px] font-bold text-white"
                   >
@@ -664,7 +669,7 @@ export function NexusGameLibraryView({
           </div>
         )}
 
-        {/* Pagination Bar << 1 / 5420 >> */}
+        {/* Real Pagination Bar */}
         <div className="flex items-center justify-center pt-1">
           <div className="nexus-panel inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-mono-tabular">
             <button
@@ -684,7 +689,7 @@ export function NexusGameLibraryView({
               <ChevronLeft className="h-4 w-4" />
             </button>
             <span className="px-2 font-bold text-white">
-              {safePage} / {safePage === 1 && filterBy === 'all' && !searchQuery && selectedSystemId === 'ps3' && activeGenre === 'All Games' ? '5420' : totalPages}
+              {safePage} / {totalPages}
             </span>
             <button
               type="button"
@@ -706,20 +711,21 @@ export function NexusGameLibraryView({
         </div>
       </div>
 
-      {/* RIGHT SIDEBAR: Game Details Panel matching Screenshot 4 */}
+      {/* RIGHT SIDEBAR: Real Selected Title Details & Format Downloader */}
       <aside className="nexus-panel-bright flex flex-col justify-between rounded-xl p-3 xl:col-span-3">
         {selectedEntry && (
           <div className="space-y-3">
             <div className="flex items-center gap-2 border-b border-cyan-500/30 pb-2">
               <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
-              <h2 className="font-display text-sm font-bold text-white">Game Details</h2>
+              <h2 className="font-display text-sm font-bold text-white">Title Details</h2>
             </div>
 
             <div className="mx-auto aspect-[4/4.2] w-full max-w-[210px] overflow-hidden rounded-xl border-2 border-cyan-400/60 shadow-[0_0_20px_rgba(0,174,255,0.3)]">
               <NexusPosterArt
-                artKey={selectedEntry.artKey}
+                artKey="galaxy"
                 customImage={selectedEntry.coverImage}
                 fallbackTitle={selectedEntry.title}
+                titleId={selectedEntry.titleId}
                 className="h-full w-full"
               />
             </div>
@@ -730,28 +736,30 @@ export function NexusGameLibraryView({
                 <span className="col-span-2 font-bold text-cyan-200 truncate">: {selectedEntry.title}</span>
               </div>
               <div className="grid grid-cols-3 gap-1">
-                <span className="text-slate-400">Platform</span>
-                <span className="col-span-2 font-semibold text-white">: {selectedEntry.platform}</span>
+                <span className="text-slate-400">Title ID</span>
+                <span className="col-span-2 font-mono-tabular font-semibold text-white">: {selectedEntry.titleId}</span>
               </div>
               <div className="grid grid-cols-3 gap-1">
-                <span className="text-slate-400">Genre</span>
-                <span className="col-span-2 text-white">: {selectedEntry.genre}</span>
+                <span className="text-slate-400">System</span>
+                <span className="col-span-2 text-white truncate">: {selectedEntry.systemLabel}</span>
               </div>
               <div className="grid grid-cols-3 gap-1">
-                <span className="text-slate-400">Rating</span>
-                <span className="col-span-2 font-bold text-amber-300">: ★ {selectedEntry.rating.toFixed(1)} / 10</span>
+                <span className="text-slate-400">Version</span>
+                <span className="col-span-2 font-mono-tabular text-amber-300">: {selectedEntry.version}</span>
               </div>
               <div className="grid grid-cols-3 gap-1">
                 <span className="text-slate-400">Size</span>
-                <span className="col-span-2 font-mono-tabular text-white">: {selectedEntry.sizeLabel}</span>
+                <span className="col-span-2 font-mono-tabular text-white">: {formatStorageMb(selectedEntry.sizeMb)}</span>
               </div>
               <div className="grid grid-cols-3 gap-1">
-                <span className="text-slate-400">Language</span>
-                <span className="col-span-2 text-white">: {selectedEntry.language}</span>
+                <span className="text-slate-400">Region</span>
+                <span className="col-span-2 text-white">: {selectedEntry.region}</span>
               </div>
               <div className="grid grid-cols-3 gap-1">
-                <span className="text-slate-400">Modes</span>
-                <span className="col-span-2 text-white">: {selectedEntry.modes}</span>
+                <span className="text-slate-400">Source</span>
+                <span className="col-span-2 truncate text-emerald-300">
+                  : {selectedEntry.downloadUrl ? 'Direct Asset URL' : selectedEntry.sourceNote}
+                </span>
               </div>
               {saveSlots[selectedEntry.id] && (
                 <div className="grid grid-cols-3 gap-1 pt-1 border-t border-cyan-500/20">
@@ -763,34 +771,44 @@ export function NexusGameLibraryView({
               )}
             </div>
 
-            {/* 5 Stacked Neon Action Buttons matching Screenshot 4 */}
+            {/* Format Picker + Action Buttons */}
             <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-300 font-semibold">Format:</span>
+                <div className="flex flex-wrap gap-1">
+                  {(['PKG', 'ISO', 'JB', 'ROM', 'PS2BIN'] as PackageFormat[]).map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => setChosenFormat(fmt)}
+                      className={`rounded px-2 py-0.5 font-mono-tabular text-[10px] font-bold ${
+                        chosenFormat === fmt
+                          ? 'bg-cyan-500 text-black'
+                          : 'border border-cyan-500/35 bg-[#061840] text-cyan-200'
+                      }`}
+                    >
+                      {fmt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <button
                 type="button"
-                onClick={() =>
-                  onMountInstantPlay(
-                    selectedEntry.catalogItem,
-                    selectedEntry.catalogItem.formats[0] ?? 'ISO'
-                  )
-                }
+                onClick={() => onMountInstantPlay(selectedEntry, chosenFormat)}
                 className="nexus-btn-blue flex w-full items-center justify-center gap-2 rounded-lg py-2 text-xs font-bold text-white"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Play Now</span>
+                <span>Play / Mount Now</span>
               </button>
 
               <button
                 type="button"
-                onClick={() =>
-                  onQueueDownload(
-                    selectedEntry.catalogItem,
-                    selectedEntry.catalogItem.formats[0] ?? 'PKG'
-                  )
-                }
+                onClick={() => onQueueDownload(selectedEntry, chosenFormat)}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-cyan-500/50 bg-[#071f4d] py-2 text-xs font-bold text-white hover:bg-[#0b2b69]"
               >
                 <Download className="h-3.5 w-3.5 text-cyan-300" />
-                <span>Download</span>
+                <span>Download ({chosenFormat})</span>
               </button>
 
               <button
@@ -814,23 +832,23 @@ export function NexusGameLibraryView({
                 className="nexus-btn-green flex w-full items-center justify-center gap-2 rounded-lg py-2 text-xs font-bold text-white"
               >
                 <Info className="h-3.5 w-3.5" />
-                <span>Game Info</span>
+                <span>Technical Info</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => onOpenInModder(selectedEntry.catalogItem)}
+                onClick={() => onOpenInModder(selectedEntry)}
                 className="nexus-btn-red flex w-full items-center justify-center gap-2 rounded-lg py-2 text-xs font-bold text-white"
               >
                 <Wrench className="h-3.5 w-3.5" />
-                <span>Mods &amp; Updates</span>
+                <span>PARAM.SFO &amp; Mods</span>
               </button>
             </div>
           </div>
         )}
       </aside>
 
-      {/* Game Info Modal */}
+      {/* Title Info Modal */}
       {showInfoModal && selectedEntry && (
         <div
           role="dialog"
@@ -851,18 +869,18 @@ export function NexusGameLibraryView({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="text-xs leading-relaxed text-slate-200">{selectedEntry.catalogItem.summaryAr}</p>
+            <p className="text-xs leading-relaxed text-slate-200">{selectedEntry.summaryAr}</p>
             <div className="rounded-lg border border-cyan-500/25 bg-slate-950/70 p-3 text-xs font-mono-tabular space-y-1">
               <div>Title ID: <span className="text-cyan-300">{selectedEntry.titleId}</span></div>
-              <div>ps3netsrv Path: <span className="text-emerald-300">{selectedEntry.catalogItem.sourceNote}</span></div>
-              <div>Formats: <span className="text-amber-300">{selectedEntry.catalogItem.formats.join(' · ')}</span></div>
+              <div>Path / Source: <span className="text-emerald-300 break-all">{selectedEntry.downloadUrl || selectedEntry.sourceNote}</span></div>
+              <div>Formats: <span className="text-amber-300">{selectedEntry.formats.join(' · ')}</span></div>
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setShowInfoModal(false);
-                  onMountInstantPlay(selectedEntry.catalogItem, selectedEntry.catalogItem.formats[0] ?? 'ISO');
+                  onMountInstantPlay(selectedEntry, chosenFormat);
                 }}
                 className="nexus-btn-blue rounded-lg px-4 py-2 text-xs font-bold text-white"
               >
